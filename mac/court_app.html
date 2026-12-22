@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Court Setup</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #151b23; --panel2: #1b232d; --line: #263241; --text: #e6edf3;
+    --muted: #8b98a5; --sand: #e9c46a; --sand-dim: #b89a4f; --a: #4cc9f0; --b: #ff9f43;
+    --good: #3fb950; --warn: #d29922; --bad: #f85149; --net: #ff6bcb; --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 18px; padding: 14px 22px; border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #121821, #0d1117); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-right: auto; }
+  .logo { width: 30px; height: 30px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #fff3c4, var(--sand) 45%, #c98f2c 100%);
+    box-shadow: 0 0 0 3px rgba(233,196,106,.15); position: relative; }
+  .logo::after { content: ""; position: absolute; inset: 6px 13px; border-left: 2px solid rgba(0,0,0,.25);
+    border-right: 2px solid rgba(0,0,0,.25); border-radius: 50%; }
+  .brand h1 { font-size: 17px; margin: 0; letter-spacing: .2px; }
+  .brand small { color: var(--muted); display: block; font-size: 12px; margin-top: -2px; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  select, input[type=text], input[type=number] { background: var(--panel2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: inherit; outline: none; }
+  select:focus, input:focus { border-color: var(--sand-dim); }
+  input[type=number] { width: 74px; }
+  main { padding: 18px 22px 40px; max-width: 1680px; margin: 0 auto; }
+  .steps { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+  .step { flex: 1; min-width: 150px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 9px 12px; display: flex; gap: 10px; align-items: center; }
+  .step b { width: 24px; height: 24px; flex: none; border-radius: 50%; display: grid; place-items: center;
+    background: var(--panel2); border: 1px solid var(--line); font-size: 12px; }
+  .step span { color: var(--muted); font-size: 12.5px; }
+  .step span strong { color: var(--text); font-weight: 600; display: block; font-size: 13px; }
+  .step .dots { margin-left: auto; display: flex; gap: 4px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+  .dot.a.on { background: var(--a); } .dot.b.on { background: var(--b); }
+  .cams { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 1100px) { .cams { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+    box-shadow: 0 10px 30px rgba(0,0,0,.25); }
+  .card-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .badge { font-weight: 700; font-size: 13px; padding: 3px 10px; border-radius: 999px; color: #071018; }
+  .badge.A { background: var(--a); } .badge.B { background: var(--b); }
+  .card-head .pi { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .card-head .pi input { width: 128px; padding: 4px 7px; font-size: 12px; }
+  .chip { margin-left: auto; font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--panel2);
+    color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
+  .chip.good { color: var(--good); border-color: rgba(63,185,80,.4); background: rgba(63,185,80,.08); }
+  .chip.warn { color: var(--warn); border-color: rgba(210,153,34,.4); background: rgba(210,153,34,.08); }
+  .chip.bad { color: var(--bad); border-color: rgba(248,81,73,.4); background: rgba(248,81,73,.08); }
+  .stage { position: relative; background: #05080c; aspect-ratio: 16 / 9; user-select: none; }
+  .stage img, .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .stage img { object-fit: fill; }
+  .stage .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 20px; }
+  .stage.place { cursor: crosshair; }
+  .stage .liveimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: none; background: #000; z-index: 2; }
+  .stage .livetag { position: absolute; top: 10px; left: 10px; z-index: 3; display: none; font-size: 12px; font-weight: 700;
+    color: #fff; background: rgba(220,38,38,.85); padding: 3px 9px; border-radius: 999px; letter-spacing: .5px; }
+  .stage.islive .liveimg, .stage.islive .livetag { display: block; }
+  .stage.islive .empty { display: none !important; }
+  .loupe { position: absolute; top: 10px; right: 10px; width: 170px; height: 170px; border-radius: 12px;
+    border: 2px solid rgba(255,255,255,.85); box-shadow: 0 6px 20px rgba(0,0,0,.6); display: none; background: #000; }
+  .hint { position: absolute; left: 10px; bottom: 10px; background: rgba(13,17,23,.85); border: 1px solid var(--line);
+    padding: 6px 10px; border-radius: 8px; font-size: 12.5px; max-width: 80%; display: none; backdrop-filter: blur(4px); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); align-items: center; }
+  button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 9px;
+    padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; transition: .15s; display: inline-flex; gap: 6px; align-items: center; }
+  button:hover { border-color: #3a4a5e; background: #212b37; }
+  button.primary { background: var(--sand); color: #1a1405; border-color: var(--sand); font-weight: 600; }
+  button.primary:hover { background: #f3d385; }
+  button.active { border-color: var(--sand); color: var(--sand); }
+  button:disabled { opacity: .45; cursor: default; }
+  .sep { width: 1px; height: 22px; background: var(--line); margin: 0 2px; }
+  .toggles { display: flex; gap: 12px; margin-left: auto; color: var(--muted); font-size: 12.5px; }
+  .toggles label { display: flex; gap: 5px; align-items: center; cursor: pointer; }
+  .stats { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--line); }
+  .stat { padding: 10px 14px; border-right: 1px solid var(--line); }
+  .stat:last-child { border-right: 0; }
+  .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  .stat .v { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .stat .v small { font-size: 12px; color: var(--muted); font-weight: 400; }
+  .msg { padding: 9px 14px; font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); min-height: 38px; }
+  .msg.err { color: var(--bad); } .msg.ok { color: var(--good); }
+  .bottom { display: grid; grid-template-columns: 1fr 380px; gap: 16px; margin-top: 16px; align-items: start; }
+  @media (max-width: 1100px) { .bottom { grid-template-columns: 1fr; } }
+  .scene { position: relative; height: 470px; background: radial-gradient(ellipse at 50% 30%, #182230, #0b0f15 70%); }
+  .scene canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  .scene canvas:active { cursor: grabbing; }
+  .scene .legend { position: absolute; left: 14px; bottom: 12px; color: var(--muted); font-size: 12px; }
+  .side { padding: 4px 0; }
+  .row { display: flex; justify-content: space-between; padding: 9px 16px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  .row span:first-child { color: var(--muted); }
+  .check { display: flex; gap: 10px; padding: 9px 16px; border-bottom: 1px solid var(--line); align-items: flex-start; }
+  .check i { font-style: normal; width: 18px; height: 18px; flex: none; border-radius: 50%; display: grid; place-items: center;
+    font-size: 11px; font-weight: 700; margin-top: 1px; }
+  .check i.good { background: rgba(63,185,80,.18); color: var(--good); }
+  .check i.warn { background: rgba(210,153,34,.18); color: var(--warn); }
+  .check i.bad { background: rgba(248,81,73,.18); color: var(--bad); }
+  .check i.todo { background: var(--panel2); color: var(--muted); }
+  .check div small { display: block; color: var(--muted); font-size: 12px; }
+  .section-title { padding: 12px 16px 6px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .7px; }
+  svg .handle { cursor: grab; }
+  svg .handle:active { cursor: grabbing; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="logo"></div><div><h1>Court Setup</h1><small>find the court · calibrate both cameras · check in 3D</small></div></div>
+  <div class="field"><label>Court</label>
+    <select id="preset">
+      <option value="beach">Beach 16 × 8 m</option>
+      <option value="indoor">Indoor 18 × 9 m</option>
+      <option value="table">Home table 1.16 × 0.54 m</option>
+      <option value="custom">Custom…</option>
+    </select></div>
+  <div class="field" id="customBox" style="display:none"><label>Length × width (m)</label>
+    <div style="display:flex;gap:6px"><input type="number" id="cl" step="0.01"><input type="number" id="cw" step="0.01"></div></div>
+  <div class="field"><label>Net height</label>
+    <select id="net">
+      <option value="2.43">Men 2.43 m</option>
+      <option value="2.24">Women 2.24 m</option>
+      <option value="0">No net</option>
+    </select></div>
+  <div class="field"><label>Line color</label>
+    <select id="color">
+      <option value="auto">Auto</option>
+      <option value="blue">Blue</option>
+      <option value="white">White</option>
+      <option value="red">Red</option>
+      <option value="dark">Dark</option>
+    </select></div>
+</header>
+
+<main>
+  <div class="steps">
+    <div class="step"><b>1</b><span><strong>Picture</strong>grab from each Pi</span><div class="dots"><i class="dot a" id="s1A"></i><i class="dot b" id="s1B"></i></div></div>
+    <div class="step"><b>2</b><span><strong>Find the court</strong>detect, drag corners</span><div class="dots"><i class="dot a" id="s2A"></i><i class="dot b" id="s2B"></i></div></div>
+    <div class="step"><b>3</b><span><strong>Mark the cone</strong>same corner in both</span><div class="dots"><i class="dot a" id="s3A"></i><i class="dot b" id="s3B"></i></div></div>
+    <div class="step"><b>4</b><span><strong>Calibrate</strong>lines must sit on tape</span><div class="dots"><i class="dot a" id="s4A"></i><i class="dot b" id="s4B"></i></div></div>
+    <div class="step"><b>5</b><span><strong>Save</strong>writes cam_A/B.json</span><div class="dots"><i class="dot a" id="s5A"></i><i class="dot b" id="s5B"></i></div></div>
+  </div>
+
+  <div class="cams" id="cams"></div>
+
+  <div class="bottom">
+    <div class="card">
+      <div class="card-head"><strong>3D view</strong><span style="color:var(--muted);font-size:12px">drag to orbit · scroll to zoom · double-click to reset</span><span class="chip" id="sceneChip">—</span></div>
+      <div class="scene"><canvas id="scene3d"></canvas>
+        <div class="legend"><span style="color:var(--a)">●</span> camera A &nbsp; <span style="color:var(--b)">●</span> camera B &nbsp; <span style="color:var(--net)">▬</span> net &nbsp; <span style="color:#ff6b6b">x</span> <span style="color:#51cf66">y</span> <span style="color:#4dabf7">z</span> axes</div>
+      </div>
+    </div>
+    <div class="card side">
+      <div class="section-title">Setup</div>
+      <div id="summary"></div>
+      <div class="section-title">Ready to track?</div>
+      <div id="checklist"></div>
+    </div>
+  </div>
+</main>
+
+<template id="camTpl">
+  <div class="card cam">
+    <div class="card-head">
+      <span class="badge"></span>
+      <div class="pi">Pi <input type="text" class="piip" spellcheck="false"></div>
+      <span class="chip status">no picture</span>
+    </div>
+    <div class="stage">
+      <img alt="">
+      <img class="liveimg" alt="">
+      <span class="livetag">● LIVE</span>
+      <svg xmlns="http://www.w3.org/2000/svg"></svg>
+      <div class="empty">No picture yet.<br>Start ball_live.py on the Pi, then press <b>&nbsp;Grab from Pi</b>.</div>
+      <canvas class="loupe" width="170" height="170"></canvas>
+      <div class="hint"></div>
+    </div>
+    <div class="toolbar">
+      <button class="live">● Live</button>
+      <button class="grab">⟳ Grab from Pi</button>
+      <button class="upload">⇪ Upload</button><input type="file" accept="image/*">
+      <span class="sep"></span>
+      <button class="detect">◎ Detect court</button>
+      <button class="place">✛ Place corners</button>
+      <button class="mark">⚑ Mark cone corner</button>
+      <span class="sep"></span>
+      <button class="solve primary">Calibrate</button>
+      <button class="save">Save</button>
+      <div class="toggles">
+        <label><input type="checkbox" class="tMask"> lines found</label>
+        <label><input type="checkbox" class="tGrid" checked> grid</label>
+        <label><input type="checkbox" class="tNet" checked> net</label>
+      </div>
+    </div>
+    <div class="stats">
+      <div class="stat" title="How far the 4 corners are from where the solved camera puts them. With only 4 corners this is nearly always small: the real test is whether the drawn lines sit on the tape."><div class="k">Fit error ⓘ</div><div class="v err">—</div></div>
+      <div class="stat"><div class="k">Height</div><div class="v height">—</div></div>
+      <div class="stat"><div class="k">To center</div><div class="v dist">—</div></div>
+      <div class="stat"><div class="k">Tilt down</div><div class="v tilt">—</div></div>
+      <div class="stat"><div class="k">Position</div><div class="v pos" style="font-size:13px">—</div></div>
+    </div>
+    <div class="msg">—</div>
+  </div>
+</template>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const NS = "http://www.w3.org/2000/svg";
+const COLORS = { A: getComputedStyle(document.documentElement).getPropertyValue("--a").trim(),
+                 B: getComputedStyle(document.documentElement).getPropertyValue("--b").trim() };
+let CFG = null, SCENE = null;
+const cams = {};
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  const ct = r.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.blob();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: body === undefined ? "{}" : JSON.stringify(body) });
+
+/* ---------------------------------------------------------------- camera card */
+function makeCam(id) {
+  const el = $("#camTpl").content.firstElementChild.cloneNode(true);
+  $("#cams").appendChild(el);
+  const c = { id, el, corners: null, marked: null, result: null, detect: null, mode: "idle",
+              place: [], hasImage: false, saved: false, w: 1152, h: 648 };
+  cams[id] = c;
+  const badge = $(".badge", el); badge.textContent = "Camera " + id; badge.classList.add(id);
+  const img = $("img", el), svg = $("svg", el), stage = $(".stage", el);
+  c.img = img; c.svg = svg; c.stage = stage;
+  img.addEventListener("load", () => { $(".empty", el).style.display = "none"; render(c); });
+
+  c.liveImg = $(".liveimg", el);
+  c.liveImg.addEventListener("error", () => {
+    if (!c.live) return;
+    setLive(c, false);
+    say(c, "No live video: is ball_live.py running on the Pi, and is the Pi address right? Press ● Live to retry.", "bad");
+  });
+  $(".live", el).onclick = () => setLive(c, !c.live);
+  $(".piip", el).addEventListener("change", async e => {
+    await post("/api/config", { pi: { [id]: e.target.value } });
+    if (c.live) { setLive(c, false); setLive(c, true); }      // reconnect to the new address
+  });
+  $(".grab", el).onclick = () => run(c, "Grabbing a picture from the Pi…", async () => {
+    setLive(c, false);                                          // freeze: calibrate on this still
+    const r = await post(`/api/grab/${id}`); resetCam(c); loadImage(c);
+    return `Picture grabbed (${r.source}). Now press Detect court.`; });
+  const file = $("input[type=file]", el);
+  $(".upload", el).onclick = () => file.click();
+  file.onchange = () => run(c, "Uploading…", async () => {
+    await api(`/api/upload/${id}`, { method: "POST", body: await file.files[0].arrayBuffer() });
+    file.value = ""; resetCam(c); loadImage(c); return "Picture loaded. Now press Detect court."; });
+  $(".detect", el).onclick = () => run(c, "Looking for the court lines…", async () => {
+    const r = await post(`/api/detect/${id}`); c.detect = r; c.result = null;
+    if (!r.found) { render(c); throw new Error(`No court found (${r.n_lines} lines seen). Try another line color, or press Place corners and click the 4 corners yourself.`); }
+    c.corners = r.corners; c.marked = null; render(c);
+    const inferred = r.inferred_side !== null && r.inferred_side !== undefined;
+    return `Court found${inferred ? " (one side was too faint and was filled in from the court's shape)" : ""}. ` +
+           `Drag any corner that is off (the magnifier helps), then Mark cone corner.`; });
+  $(".place", el).onclick = () => { setMode(c, c.mode === "place" ? "idle" : "place"); };
+  $(".mark", el).onclick = () => { if (!c.corners) return say(c, "Find the 4 corners first.", "err");
+                                    setMode(c, c.mode === "mark" ? "idle" : "mark"); };
+  $(".solve", el).onclick = () => solve(c);
+  $(".save", el).onclick = () => run(c, "Saving…", async () => {
+    if (!confirm(`Save camera ${id}'s new position into calibration/cam_${id}.json?\n(The old file is backed up first.)`)) return "Not saved.";
+    const r = await post(`/api/save/${id}`); c.saved = true; refreshScene();
+    return `Saved ${r.saved} (backup: ${r.backup}).`; }, true);
+  ["tMask", "tGrid", "tNet"].forEach(k => $("." + k, el).onchange = () => render(c));
+
+  // Placing corners: click 4 times around the court.
+  stage.addEventListener("click", e => {
+    if (c.mode !== "place" || !c.hasImage) return;
+    c.place.push(toImg(c, e)); c.corners = null; c.result = null;
+    if (c.place.length === 4) { c.corners = c.place; c.place = []; setMode(c, "idle");
+      say(c, "4 corners placed. Drag to fine-tune, then Mark cone corner."); }
+    render(c);
+  });
+  return c;
+}
+
+function resetCam(c) { Object.assign(c, { corners: null, marked: null, result: null, detect: null, saved: false, place: [] }); setMode(c, "idle"); }
+
+function setLive(c, on) {
+  c.live = on;
+  c.stage.classList.toggle("islive", on);
+  $(".live", c.el).classList.toggle("active", on);
+  $(".live", c.el).textContent = on ? "■ Stop live" : "● Live";
+  c.liveImg.src = on ? `/api/live/${c.id}?t=${Date.now()}` : "";   // "" closes the stream
+  if (on) say(c, "Live view: aim the camera so all 4 court corners are in the picture, then press Grab from Pi.");
+}
+
+function loadImage(c) { c.hasImage = true; c.img.src = `/api/image/${c.id}?t=${Date.now()}`; }
+
+function setMode(c, m) {
+  c.mode = m; c.place = [];
+  $(".place", c.el).classList.toggle("active", m === "place");
+  $(".mark", c.el).classList.toggle("active", m === "mark");
+  c.stage.classList.toggle("place", m === "place");
+  const hint = $(".hint", c.el);
+  const txt = { place: "Click the 4 court corners, going around the court (either direction).",
+                mark: "Click the corner with the cone. Use the SAME physical corner in both cameras." }[m];
+  hint.style.display = txt ? "block" : "none"; hint.textContent = txt || "";
+  render(c);
+}
+
+function say(c, text, kind = "") { const m = $(".msg", c.el); m.textContent = text; m.className = "msg " + kind; }
+
+async function run(c, busy, fn, keepStatus) {
+  say(c, busy); c.el.querySelectorAll("button").forEach(b => b.disabled = true);
+  try { const t = await fn(); if (t) say(c, t, "ok"); }
+  catch (e) { say(c, e.message, "err"); }
+  finally { c.el.querySelectorAll("button").forEach(b => b.disabled = false); updateStatus(c); updateSteps(); }
+}
+
+function toImg(c, e) {
+  const r = c.svg.getBoundingClientRect();
+  return [(e.clientX - r.left) / r.width * c.w, (e.clientY - r.top) / r.height * c.h];
+}
+const px = c => c.w / c.svg.getBoundingClientRect().width;   // image px per screen px
+
+async function solve(c) {
+  if (!c.corners) return say(c, "Find the 4 corners first (Detect court or Place corners).", "err");
+  if (!c.marked) { setMode(c, "mark"); return say(c, "First click the corner with the cone.", "err"); }
+  await run(c, "Calibrating…", async () => {
+    const r = await post(`/api/solve/${c.id}`, { corners: c.corners, marked: c.marked });
+    c.result = r; c.saved = false;
+    const cfg = await api("/api/config"); c.corners = cfg.cams[c.id].corners; c.marked = cfg.cams[c.id].marked;
+    render(c); refreshScene();
+    const q = r.err_max < 1.5 ? "excellent" : r.err_max < 3 ? "OK" : "poor: a corner is probably off";
+    const rule = r.origin_rule === "marked corner" ? "Origin = the cone corner."
+      : "Origin = the corner across the end line from the cone (so the court is on +y, z up). The other camera will do the same.";
+    return `Fit ${q} (${r.err_mean.toFixed(2)} px). Now the real test: zoom in on the picture. Do the white court lines sit exactly on the tape all the way along, and do the net posts land on the real posts? ${rule}`;
+  });
+}
+
+/* ---------------------------------------------------------------- drawing */
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const pts = p => p.map(q => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" ");
+
+function render(c) {
+  const svg = c.svg; svg.innerHTML = "";
+  svg.setAttribute("viewBox", `0 0 ${c.w} ${c.h}`); svg.setAttribute("preserveAspectRatio", "none");
+  if (!c.hasImage) return;
+  const s = px(c) || 1;
+  if ($(".tMask", c.el).checked && c.detect && c.detect.mask)
+    el("image", { href: c.detect.mask, x: 0, y: 0, width: c.w, height: c.h, opacity: .9 }, svg);
+  const R = c.result;
+  if (R && R.overlay) {
+    const O = R.overlay;
+    const line = (list, color, width, opacity, dash) => list.forEach(p => {
+      el("polyline", { points: pts(p), fill: "none", stroke: "#000", "stroke-width": (width + 2) * s, opacity: opacity * .35, "stroke-linejoin": "round" }, svg);
+      el("polyline", { points: pts(p), fill: "none", stroke: color, "stroke-width": width * s, opacity, "stroke-dasharray": dash ? `${6 * s} ${4 * s}` : "", "stroke-linejoin": "round" }, svg); });
+    if ($(".tGrid", c.el).checked) line(O.grid, "#ffffff", 1, .45);
+    line(O.court, "#ffffff", 2.2, .95);
+    if ($(".tNet", c.el).checked) line(O.net, getComputedStyle(document.documentElement).getPropertyValue("--net"), 2, .95);
+    line(O.x, "#ff6b6b", 3, 1); line(O.y, "#51cf66", 3, 1); line(O.z, "#4dabf7", 3, 1);
+    [["x", O.x, "#ff6b6b"], ["y", O.y, "#51cf66"], ["z", O.z, "#4dabf7"]].forEach(([n, l, col]) => {
+      if (l.length) { const e = l[0][l[0].length - 1]; const t = el("text", { x: e[0] + 6 * s, y: e[1] - 6 * s, fill: col, "font-size": 15 * s, "font-weight": 700 }, svg); t.textContent = n; } });
+  } else if (c.detect && c.detect.found && c.corners) {
+    el("polygon", { points: pts(c.corners), fill: "rgba(233,196,106,.10)", stroke: "var(--sand)", "stroke-width": 2 * s, "stroke-dasharray": `${8 * s} ${5 * s}` }, svg);
+  }
+  if (c.corners && !(R && R.overlay)) el("polygon", { points: pts(c.corners), fill: "none", stroke: "rgba(233,196,106,.7)", "stroke-width": 1.4 * s }, svg);
+  // corners being placed
+  c.place.forEach((p, i) => { el("circle", { cx: p[0], cy: p[1], r: 6 * s, fill: "var(--sand)" }, svg); });
+  if (c.place.length > 1) el("polyline", { points: pts(c.place), fill: "none", stroke: "var(--sand)", "stroke-width": 1.5 * s }, svg);
+  // handles
+  if (c.corners) c.corners.forEach((p, i) => {
+    const isMarked = c.marked && Math.hypot(p[0] - c.marked[0], p[1] - c.marked[1]) < 1;
+    const isOrigin = R && Math.hypot(p[0] - R.origin_px[0], p[1] - R.origin_px[1]) < 1;
+    const g = el("g", { class: "handle" }, svg);
+    el("circle", { cx: p[0], cy: p[1], r: 14 * s, fill: "rgba(0,0,0,.001)" }, g);
+    el("circle", { cx: p[0], cy: p[1], r: 9 * s, fill: "rgba(13,17,23,.55)", stroke: isMarked ? "#ff9f43" : "var(--sand)", "stroke-width": 2.2 * s }, g);
+    el("circle", { cx: p[0], cy: p[1], r: 1.6 * s, fill: "#fff" }, g);
+    if (isMarked) { const t = el("text", { x: p[0] + 12 * s, y: p[1] - 10 * s, fill: "#ff9f43", "font-size": 14 * s, "font-weight": 700 }, g); t.textContent = "⚑ cone"; }
+    if (isOrigin) { const t = el("text", { x: p[0] + 12 * s, y: p[1] + 22 * s, fill: "#fff", "font-size": 13 * s, "font-weight": 600 }, g); t.textContent = "origin (0,0)"; }
+    g.addEventListener("pointerdown", e => startDrag(c, i, e));
+  });
+}
+
+function startDrag(c, i, e) {
+  e.preventDefault(); e.stopPropagation();
+  if (c.mode === "mark") { c.marked = [...c.corners[i]]; setMode(c, "idle"); c.result = null;
+    say(c, "Cone corner marked. Now press Calibrate."); render(c); updateSteps(); return; }
+  const loupe = $(".loupe", c.el); loupe.style.display = "block";
+  const wasMarked = c.marked && Math.hypot(c.corners[i][0] - c.marked[0], c.corners[i][1] - c.marked[1]) < 1;
+  const move = ev => {
+    const p = toImg(c, ev); p[0] = Math.max(0, Math.min(c.w, p[0])); p[1] = Math.max(0, Math.min(c.h, p[1]));
+    c.corners[i] = p; if (wasMarked) c.marked = [...p]; c.result = null; render(c); drawLoupe(c, p);
+  };
+  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+    loupe.style.display = "none"; updateStatus(c); };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  drawLoupe(c, c.corners[i]);
+}
+
+function drawLoupe(c, p) {
+  const cv = $(".loupe", c.el), g = cv.getContext("2d"), Z = 5, S = cv.width;
+  const r = c.stage.getBoundingClientRect();
+  cv.style.left = p[0] / c.w > 0.6 ? "10px" : ""; cv.style.right = p[0] / c.w > 0.6 ? "" : "10px";
+  g.imageSmoothingEnabled = false; g.fillStyle = "#000"; g.fillRect(0, 0, S, S);
+  const half = S / Z / 2;
+  g.drawImage(c.img, p[0] - half, p[1] - half, half * 2, half * 2, 0, 0, S, S);
+  g.strokeStyle = "rgba(255,159,67,.95)"; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(S / 2, 0); g.lineTo(S / 2, S / 2 - 6); g.moveTo(S / 2, S / 2 + 6); g.lineTo(S / 2, S);
+  g.moveTo(0, S / 2); g.lineTo(S / 2 - 6, S / 2); g.moveTo(S / 2 + 6, S / 2); g.lineTo(S, S / 2); g.stroke();
+  g.fillStyle = "rgba(0,0,0,.6)"; g.fillRect(0, S - 20, S, 20); g.fillStyle = "#fff"; g.font = "11px system-ui";
+  g.fillText(`${p[0].toFixed(1)}, ${p[1].toFixed(1)} px  ×${Z}`, 8, S - 6);
+}
+
+function fmt(v, d = 2, u = "") { return v === undefined || v === null ? "—" : v.toFixed(d) + (u ? `<small> ${u}</small>` : ""); }
+
+function updateStatus(c) {
+  const chip = $(".status", c.el), R = c.result;
+  let cls = "", txt = "no picture";
+  if (c.hasImage) { txt = "picture"; }
+  if (c.corners) { txt = c.marked ? "corners + cone" : "4 corners"; }
+  if (R) { cls = R.err_max < 1.5 ? "good" : R.err_max < 3 ? "warn" : "bad"; txt = c.saved ? "saved ✓" : "calibrated · not saved"; if (c.saved) cls = "good"; }
+  chip.className = "chip status " + cls; chip.textContent = txt;
+  const set = (k, v) => $(".v." + k, c.el).innerHTML = v;
+  if (R) {
+    set("err", `<span style="color:var(--${R.err_max < 1.5 ? "good" : R.err_max < 3 ? "warn" : "bad"})">${R.err_mean.toFixed(2)}</span><small> px</small>`);
+    set("height", fmt(R.height, 2, "m")); set("dist", fmt(R.dist_center, 1, "m")); set("tilt", fmt(R.tilt_down, 1, "°"));
+    set("pos", `(${R.C.map(v => v.toFixed(2)).join(", ")}) m`);
+  } else ["err", "height", "dist", "tilt", "pos"].forEach(k => set(k, "—"));
+  $(".save", c.el).disabled = !R;
+}
+
+function updateSteps() {
+  for (const id of "AB") {
+    const c = cams[id];
+    $("#s1" + id).classList.toggle("on", c.hasImage);
+    $("#s2" + id).classList.toggle("on", !!c.corners);
+    $("#s3" + id).classList.toggle("on", !!c.marked);
+    $("#s4" + id).classList.toggle("on", !!c.result);
+    $("#s5" + id).classList.toggle("on", c.saved);
+  }
+}
+
+/* ---------------------------------------------------------------- 3D view */
+const view = { yaw: -0.75, pitch: 0.55, zoom: 1 };
+const cvs = $("#scene3d");
+function resetView() { view.yaw = -0.75; view.pitch = 0.55; view.zoom = 1; drawScene(); }
+(function orbit() {
+  let drag = null;
+  cvs.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; cvs.setPointerCapture(e.pointerId); });
+  cvs.addEventListener("pointermove", e => { if (!drag) return;
+    view.yaw -= (e.clientX - drag[0]) * 0.008; view.pitch = Math.max(0.05, Math.min(1.5, view.pitch + (e.clientY - drag[1]) * 0.006));
+    drag = [e.clientX, e.clientY]; drawScene(); });
+  cvs.addEventListener("pointerup", () => drag = null);
+  cvs.addEventListener("wheel", e => { e.preventDefault(); view.zoom *= Math.exp(-e.deltaY * 0.0012); view.zoom = Math.max(.3, Math.min(6, view.zoom)); drawScene(); }, { passive: false });
+  cvs.addEventListener("dblclick", resetView);
+  new ResizeObserver(() => drawScene()).observe(cvs);
+})();
+
+function drawScene() {
+  const dpr = window.devicePixelRatio || 1, W = cvs.clientWidth, H = cvs.clientHeight;
+  if (!W) return;
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  const g = cvs.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  if (!SCENE) return;
+  const [L, Wd] = SCENE.court, net = +SCENE.net;
+  const camsS = SCENE.cams;
+  // extent: court + cameras
+  let ext = [[0, 0, 0], [L, Wd, 0], [L / 2, Wd / 2, Math.max(net, 0)]];
+  Object.values(camsS).forEach(k => ext.push(k.C));
+  const mins = [0, 1, 2].map(i => Math.min(...ext.map(p => p[i]))), maxs = [0, 1, 2].map(i => Math.max(...ext.map(p => p[i])));
+  const tgt = [(mins[0] + maxs[0]) / 2, (mins[1] + maxs[1]) / 2, (maxs[2]) * 0.25];
+  const size = Math.max(maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2], 0.5);
+  const dist = size * 1.25 / view.zoom, f = Math.min(W, H) * 1.15;
+  const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw), cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+  const P = p => {     // world -> screen
+    let x = p[0] - tgt[0], y = p[1] - tgt[1], z = p[2] - tgt[2];
+    let x1 = cy * x - sy * y, y1 = sy * x + cy * y;           // yaw about z
+    let depth = y1 * cp + z * sp, up = -y1 * sp + z * cp;     // pitch
+    const d = dist + depth; if (d < 0.01 * dist) return null;
+    return [W / 2 + f * x1 / d, H / 2 - f * up / d, d];
+  };
+  const path = (list, close) => { g.beginPath(); let ok = false;
+    list.forEach((p, i) => { const q = P(p); if (!q) return; if (!ok) { g.moveTo(q[0], q[1]); ok = true; } else g.lineTo(q[0], q[1]); });
+    if (close) g.closePath(); return ok; };
+  // ground around the court
+  const m = Math.max(L, Wd) * 0.35;
+  g.fillStyle = "rgba(233,196,106,.07)";
+  if (path([[-m, -m, 0], [L + m, -m, 0], [L + m, Wd + m, 0], [-m, Wd + m, 0]], true)) g.fill();
+  // court sand
+  const grd = g.createLinearGradient(0, 0, W, H); grd.addColorStop(0, "rgba(233,196,106,.42)"); grd.addColorStop(1, "rgba(201,143,44,.34)");
+  g.fillStyle = grd; if (path([[0, 0, 0], [L, 0, 0], [L, Wd, 0], [0, Wd, 0]], true)) g.fill();
+  // grid
+  const step = Math.pow(10, Math.floor(Math.log10(L / 8)));
+  g.strokeStyle = "rgba(255,255,255,.13)"; g.lineWidth = 1;
+  for (let x = step; x < L - 1e-6; x += step) { path([[x, 0, 0], [x, Wd, 0]]); g.stroke(); }
+  for (let y = step; y < Wd - 1e-6; y += step) { path([[0, y, 0], [L, y, 0]]); g.stroke(); }
+  // court lines
+  g.strokeStyle = "#ffffff"; g.lineWidth = 2.2; path([[0, 0, 0], [L, 0, 0], [L, Wd, 0], [0, Wd, 0]], true); g.stroke();
+  // net
+  if (net > 0 && L > 3) {
+    const y0 = -1, y1 = Wd + 1, x = L / 2, netc = getComputedStyle(document.documentElement).getPropertyValue("--net");
+    g.fillStyle = "rgba(255,107,203,.12)"; if (path([[x, y0, net - 1], [x, y1, net - 1], [x, y1, net], [x, y0, net]], true)) g.fill();
+    g.strokeStyle = netc; g.lineWidth = 2.2; path([[x, y0, net], [x, y1, net]]); g.stroke();
+    g.lineWidth = 1.2; path([[x, y0, net - 1], [x, y1, net - 1]]); g.stroke();
+    g.strokeStyle = "#d0d7de"; g.lineWidth = 3; path([[x, y0, 0], [x, y0, net + .1]]); g.stroke(); path([[x, y1, 0], [x, y1, net + .1]]); g.stroke();
+  }
+  // axes at origin
+  const a = Math.max(L, Wd) * 0.15;
+  [[[a, 0, 0], "#ff6b6b", "x"], [[0, a, 0], "#51cf66", "y"], [[0, 0, a * .7], "#4dabf7", "z"]].forEach(([e, col, n]) => {
+    g.strokeStyle = col; g.lineWidth = 2.5; path([[0, 0, 0], e]); g.stroke();
+    const q = P(e); if (q) { g.fillStyle = col; g.font = "600 12px system-ui"; g.fillText(n, q[0] + 4, q[1] - 4); } });
+  // cameras
+  for (const id of Object.keys(camsS)) {
+    const k = camsS[id], C = k.C, R = k.R, K = k.K, [iw, ih] = k.size, col = COLORS[id];
+    const depth = size * 0.09;
+    const corner = (u, v) => { const x = (u - K[0][2]) / K[0][0], y = (v - K[1][2]) / K[1][1];
+      return [0, 1, 2].map(i => C[i] + depth * (R[0][i] * x + R[1][i] * y + R[2][i])); };
+    const fr = [corner(0, 0), corner(iw, 0), corner(iw, ih), corner(0, ih)];
+    g.fillStyle = col + "22"; if (path(fr, true)) g.fill();
+    g.strokeStyle = col; g.lineWidth = 1.6; path(fr, true); g.stroke();
+    fr.forEach(p => { path([C, p]); g.stroke(); });
+    // sight line to the ground
+    const fwd = R[2];
+    if (fwd[2] < -0.02) { const t = -C[2] / fwd[2]; const hit = [C[0] + t * fwd[0], C[1] + t * fwd[1], 0];
+      g.setLineDash([5, 5]); g.strokeStyle = col + "aa"; g.lineWidth = 1.2; path([C, hit]); g.stroke(); g.setLineDash([]);
+      const q = P(hit); if (q) { g.fillStyle = col; g.beginPath(); g.arc(q[0], q[1], 3, 0, 7); g.fill(); } }
+    // drop line + label
+    g.strokeStyle = "rgba(255,255,255,.25)"; g.setLineDash([2, 4]); path([C, [C[0], C[1], 0]]); g.stroke(); g.setLineDash([]);
+    const q = P(C); if (q) { g.fillStyle = col; g.beginPath(); g.arc(q[0], q[1], 6, 0, 7); g.fill();
+      g.font = "700 13px system-ui"; g.fillText(id, q[0] + 9, q[1] - 8);
+      g.font = "12px system-ui"; g.fillStyle = "rgba(230,237,243,.75)"; g.fillText(`${C[2].toFixed(2)} m high`, q[0] + 9, q[1] + 8); }
+  }
+}
+
+async function refreshScene() {
+  SCENE = await api("/api/scene"); drawScene();
+  const chip = $("#sceneChip");
+  const n = Object.keys(SCENE.cams).length;
+  chip.textContent = n === 2 ? "both cameras" : n === 1 ? "one camera" : "no cameras yet";
+  chip.className = "chip " + (n === 2 ? "good" : "");
+  renderSummary();
+}
+
+function renderSummary() {
+  const S = SCENE, rows = [];
+  rows.push(["Court", `${S.court[0]} × ${S.court[1]} m`]);
+  for (const id of "AB") {
+    const k = S.cams[id];
+    rows.push([`Camera ${id}`, k ? `<span title="${k.source}">${k.C[2].toFixed(2)} m high · ${k.source.split(" (")[0]}</span>` : "not calibrated"]);
+  }
+  if (S.baseline !== undefined) { rows.push(["Distance A ↔ B", `${S.baseline.toFixed(2)} m`]); rows.push(["Angle between views", `${S.sight_angle.toFixed(0)}°`]); }
+  $("#summary").innerHTML = rows.map(r => `<div class="row"><span>${r[0]}</span><span>${r[1]}</span></div>`).join("");
+  // checklist
+  const L = S.court[0], items = [];
+  const both = cams.A.hasImage && cams.B.hasImage;
+  items.push([both ? "good" : "todo", "Pictures from both cameras", both ? "" : "Grab from Pi on each camera card."]);
+  for (const id of "AB") {
+    const R = cams[id].result;
+    if (!R) items.push([S.cams[id] ? "warn" : "todo", `Camera ${id} calibrated`, S.cams[id] ? "Using the SAVED position: recalibrate if the camera or court moved." : "Detect court → mark cone → Calibrate."]);
+    else items.push([R.err_max < 1.5 ? "good" : R.err_max < 3 ? "warn" : "bad", `Camera ${id} fit ${R.err_mean.toFixed(2)} px (max ${R.err_max.toFixed(2)})`,
+                     R.err_max < 3 ? "With 4 corners a small number proves little: check the drawn lines sit on the tape. " + (cams[id].saved ? "Saved." : "Not saved yet.") : "A corner is off: drag it onto the line crossing and recalibrate."]);
+  }
+  const ra = cams.A.result, rb = cams.B.result;
+  if (ra && rb) items.push([ra.origin_rule === rb.origin_rule ? "good" : "bad", "Same origin corner in both cameras",
+    ra.origin_rule === rb.origin_rule ? "Both cameras agree on (0,0)." : "They disagree: the cone was marked on DIFFERENT corners. Mark the same physical corner in both."]);
+  if (S.sight_angle !== undefined) {
+    const a = S.sight_angle, ok = a > 35 && a < 145;
+    items.push([ok ? "good" : "warn", `Angle between the cameras ${a.toFixed(0)}°`, ok ? "Good for depth (rays cross at a healthy angle)." : "Small angle: depth along the cameras' shared direction is poor. Move one camera."]);
+  }
+  if (L > 3) for (const id of "AB") { const k = S.cams[id]; if (k) {
+    const ok = k.C[2] > 1.5;
+    items.push([ok ? "good" : "warn", `Camera ${id} height ${k.C[2].toFixed(2)} m`, ok ? "High enough to see over players." : "Low: players will block the ball. A tripod at 2-3 m is better."]); } }
+  $("#checklist").innerHTML = items.map(([cls, t, s]) =>
+    `<div class="check"><i class="${cls}">${{ good: "✓", warn: "!", bad: "✕", todo: "·" }[cls]}</i><div>${t}${s ? `<small>${s}</small>` : ""}</div></div>`).join("");
+}
+
+/* ---------------------------------------------------------------- header */
+async function setConfig(body) { CFG = await post("/api/config", body); for (const id of "AB") { cams[id].result = null; render(cams[id]); updateStatus(cams[id]); } refreshScene(); }
+$("#preset").onchange = e => { const v = e.target.value; $("#customBox").style.display = v === "custom" ? "" : "none";
+  if (v !== "custom") { setConfig({ preset: v, net: v === "table" ? 0 : +$("#net").value }); if (v === "table") $("#net").value = "0"; } };
+["cl", "cw"].forEach(id => $("#" + id).onchange = () => setConfig({ preset: "custom", court: [+$("#cl").value, +$("#cw").value] }));
+$("#net").onchange = e => setConfig({ net: +e.target.value });
+$("#color").onchange = e => post("/api/config", { color: e.target.value });
+
+(async function init() {
+  CFG = await api("/api/config");
+  $("#preset").value = CFG.preset; $("#net").value = String(CFG.net); $("#color").value = CFG.color;
+  $("#cl").value = CFG.court[0]; $("#cw").value = CFG.court[1];
+  for (const id of "AB") {
+    const c = makeCam(id), k = CFG.cams[id];
+    c.w = k.size[0]; c.h = k.size[1]; $(".piip", c.el).value = k.pi;
+    Object.assign(c, { corners: k.corners, marked: k.marked, result: k.result, detect: k.detect, saved: k.saved });
+    if (k.image) { loadImage(c); say(c, k.result ? `Calibrated (${k.result.err_mean.toFixed(2)} px). ${k.saved ? "Saved." : "Not saved yet."}`
+                                               : `Showing ${k.image}. Grab a fresh picture once the camera is in place.`); }
+    else say(c, "Set up the camera, start ball_live.py on the Pi, then Grab from Pi.");
+    updateStatus(c);
+    if (!k.result) setLive(c, true);      // not calibrated yet: start with live video for aiming
+  }
+  updateSteps(); refreshScene();
+  window.addEventListener("resize", () => Object.values(cams).forEach(render));
+})();
+</script>
+</body>
+</html>

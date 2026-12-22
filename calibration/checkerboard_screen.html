@@ -1,0 +1,55 @@
+<!doctype html>
+<!--
+  Checkerboard for camera calibration, shown on a laptop screen.
+  10 x 7 squares = 9 x 6 inner corners (the scripts' default --pattern 9x6).
+  A screen is perfectly flat and sharp, unlike paper.
+
+  Use: open in a browser ON THE LAPTOP'S OWN SCREEN, press F for full screen.
+  Then measure across all 10 squares with a ruler and divide by 10:
+  that is the --square value for calibrate.py (in meters).
+  Press I to show/hide the square size in screen pixels.
+-->
+<html><head><meta charset="utf-8"><title>Checkerboard 9x6</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; overflow: hidden; cursor: none; }
+  canvas { display: block; }
+  #info { position: fixed; left: 8px; bottom: 6px; font: 14px sans-serif; color: #888; display: none; }
+</style></head>
+<body>
+<canvas id="c"></canvas>
+<div id="info"></div>
+<script>
+const COLS = 10, ROWS = 7;   // squares; inner corners = 9 x 6
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const W = Math.floor(innerWidth * dpr), H = Math.floor(innerHeight * dpr);
+  const c = document.getElementById('c');
+  c.width = W; c.height = H;
+  c.style.width = innerWidth + 'px'; c.style.height = innerHeight + 'px';
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  // Whole screen pixels per square (sharp edges), leaving at least half a
+  // square of white margin on every side.
+  const s = Math.floor(Math.min(W / (COLS + 1), H / (ROWS + 1)));
+  const x0 = Math.floor((W - COLS * s) / 2), y0 = Math.floor((H - ROWS * s) / 2);
+  g.fillStyle = '#000';
+  for (let r = 0; r < ROWS; r++)
+    for (let k = 0; k < COLS; k++)
+      if ((r + k) % 2 === 0) g.fillRect(x0 + k * s, y0 + r * s, s, s);
+  document.getElementById('info').textContent =
+    `square = ${s} screen px; on a MacBook Pro 14" (~0.1 mm/px) about ${(s * 0.1).toFixed(1)} mm. Measure with a ruler to be sure.`;
+}
+addEventListener('resize', draw);
+addEventListener('keydown', e => {
+  if (e.key === 'f' || e.key === 'F') {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+    else document.exitFullscreen();
+  }
+  if (e.key === 'i' || e.key === 'I') {
+    const i = document.getElementById('info');
+    i.style.display = i.style.display === 'block' ? 'none' : 'block';
+  }
+});
+draw();
+</script>
+</body></html>

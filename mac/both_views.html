@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- Both camera live views side by side. Open this file in a browser on the Mac
+     while pi/live_view.py (or ball_live.py) runs on both Pis.  A = ryanbjork02, B = ryanbjork01.
+     Other IPs (hotspot): open both_views.html?a=172.20.10.4&b=172.20.10.5 -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Both cameras</title>
+<style>
+  body { margin: 0; background: #222; color: #ddd; font-family: sans-serif; }
+  .row { display: flex; gap: 6px; padding: 6px; }
+  .cam { flex: 1; min-width: 0; }
+  .cam h2 { margin: 4px 0; font-size: 15px; font-weight: normal; }
+  .cam img { width: 100%; display: block; background: #111; aspect-ratio: 16 / 9; }
+  .hint { padding: 0 8px; font-size: 13px; color: #999; }
+</style>
+</head>
+<body>
+<div class="row">
+  <div class="cam">
+    <h2 id="ha">Camera A: ryanbjork02 (192.168.1.214)</h2>
+    <img id="ia" src="http://192.168.1.214:8000/stream.mjpg" alt="camera A not reachable: is live_view.py running on ryanbjork02?">
+  </div>
+  <div class="cam">
+    <h2 id="hb">Camera B: ryanbjork01 (192.168.1.180)</h2>
+    <img id="ib" src="http://192.168.1.180:8000/stream.mjpg" alt="camera B not reachable: is live_view.py running on ryanbjork01?">
+  </div>
+</div>
+<p class="hint">Check: all 4 table dots visible in BOTH views, not in the extreme corners of the picture. Reload the page if a view freezes.</p>
+<script>
+  // ?a=IP&b=IP overrides the home addresses (e.g. on the iPhone hotspot)
+  const q = new URLSearchParams(location.search);
+  for (const [k, name] of [["a", "ryanbjork02"], ["b", "ryanbjork01"]]) {
+    const ip = q.get(k);
+    if (!ip) continue;
+    const host = ip.includes(":") ? `[${ip}]` : ip;    // IPv6 address -> [addr] in a URL
+    document.getElementById("i" + k).src = `http://${host}:8000/stream.mjpg`;
+    document.getElementById("h" + k).textContent = `Camera ${k.toUpperCase()}: ${name} (${ip})`;
+  }
+</script>
+</body>
+</html>
