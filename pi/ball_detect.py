@@ -32,6 +32,21 @@ DEFAULTS = {
     "min_fill": 0.55,           # outline area / enclosing circle area (1 = perfect disc)
     "ignore_still": 1,          # 1 = ignore blobs that match the empty-room picture
     "still_diff": 20,           # color levels: below this a blob counts as "not moving"
+    "close_px": 7,              # CLOSE size: fills holes/gaps in the ball's mask up to about this size
+}
+
+# Starting color settings per ball (until you click the ball and Save under a light profile).
+BALLS = {
+    "tennis": {**{k: DEFAULTS[k] for k in ("h_min", "h_max", "s_min", "v_min", "min_fill", "close_px")}, "open": 1},
+    # Beach: Wilson AVP OPTX (official AVP ball): optic-yellow + BLACK panels, orange/red accents.
+    # Hue range covers orange (~10) to yellow (~35); saturation >= 130 because optic yellow is
+    # ~230 and beige sand only ~80 (keeps sand grain out of the mask). The black panels have no color, so the
+    # mask sees only the yellow/orange parts: a bigger CLOSE bridges the black gaps, and the
+    # roundness check is looser (the blob is dented and changes as the ball spins).
+    # Still a starting point: click the ball in the live view at the court and Save.
+    # No OPEN (speck removal): the far ball is only ~3-5 px across and OPEN would erase it;
+    # specks that get through are junk the Mac's physics filter throws away.
+    "avp": {"h_min": 8, "h_max": 38, "s_min": 130, "v_min": 80, "min_fill": 0.45, "close_px": 11, "open": 0},
 }
 
 BALL_RADIUS = 0.0335   # m, tennis ball (6.7 cm across)
@@ -43,11 +58,25 @@ _OPEN = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 _CLOSE = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
 
 
+_CLOSE_CACHE = {7: _CLOSE}
+
+
 def make_mask(bgr, s):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(hsv, (s["h_min"], s["s_min"], s["v_min"]), (s["h_max"], 255, 255))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _OPEN)
-    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _CLOSE)
+    if s.get("open", 1):
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _OPEN)   # off for a far, tiny ball: it would erase it
+    k = int(s.get("close_px", 7)) | 1                  # odd size
+    if k not in _CLOSE_CACHE:
+        _CLOSE_CACHE[k] = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _CLOSE_CACHE[k])
+
+
+def top_candidates(cands, n=5):
+    """The blobs that passed every check, best first (score = area * roundness^2).
+    These all go to the Mac, whose physics filter picks the real ball."""
+    ok = [c for c in cands if not c["why"]]
+    return sorted(ok, key=lambda c: c["area"] * c["fill"] ** 2, reverse=True)[:n]
 
 
 class Background:

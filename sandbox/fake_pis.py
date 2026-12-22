@@ -95,16 +95,19 @@ def run(args):
 
 
 def check(path):
-    a = np.genfromtxt(path, delimiter=",", names=True)
+    a = np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
     if a.size == 0:
         raise SystemExit("no points in the log")
-    est = np.column_stack([a["x"], a["y"], a["z"]])
-    true = np.array([truth(t) for t in a["t"]])
-    err = np.linalg.norm(est - true, axis=1) * 1000
-    print(f"{len(err)} 3D points vs the true path:")
-    print(f"  error median {np.median(err):.1f} mm, 90% {np.percentile(err, 90):.1f} mm, max {err.max():.1f} mm")
-    print(f"  ray gap median {1000 * np.median(a['ray_gap_m']):.1f} mm")
-    print(f"  height error median {1000 * np.median(np.abs(est[:, 2] - true[:, 2])):.1f} mm")
+    kinds = sorted(set(a["kind"])) if "kind" in a.dtype.names else [None]
+    for kind in kinds:
+        rows = a if kind is None else a[a["kind"] == kind]
+        est = np.column_stack([rows["x"], rows["y"], rows["z"]]).astype(float)
+        true = np.array([truth(t) for t in rows["t"]])
+        err = np.linalg.norm(est - true, axis=1) * 1000
+        print(f"{kind or 'all'}: {len(err)} 3D points vs the true path:")
+        print(f"  error median {np.median(err):.1f} mm, 90% {np.percentile(err, 90):.1f} mm, max {err.max():.1f} mm")
+        print(f"  ray gap median {1000 * np.median(rows['ray_gap_m'].astype(float)):.1f} mm")
+        print(f"  height error median {1000 * np.median(np.abs(est[:, 2] - true[:, 2])):.1f} mm")
 
 
 def main():

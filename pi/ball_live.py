@@ -7,6 +7,23 @@ Usage (on the Pi, from a terminal; copy ball_detect.py next to it):
     python3 ball_live.py A --exposure 3000 --fps 50
     python3 ball_live.py A --no-roi      # search the whole picture
     python3 ball_live.py A --mac MacBook-Pro-5.local   # ALSO send detections to the Mac tracker (name or IP)
+    python3 ball_live.py B --peer ryanbjork02.local    # LINK to the other camera (same settings)
+
+LIGHT PROFILES (buttons in the page; --profile at start): indoor, sun, shade,
+dusk. Each one starts from an exposure that suits that light (short in sun to
+stop motion blur), measures the brightness (gain) and white balance fresh, and
+uses the default ball colors. Click the ball / move sliders, then Save: the
+values are stored under that profile (light_profiles.json) and used the next
+time you pick it. "Re-measure brightness" redoes the gain when the light
+changes (clouds, sunset) without touching the rest. Linked cameras switch
+profile together.
+
+LINKED CAMERAS (--peer <other Pi>): both cameras use the SAME exposure, gain,
+white balance and ball color ranges, so the ball looks the same to both.
+The camera that starts second copies the first one's settings; after that any
+slider change, ball click or Save on either camera is sent to the other one
+too. Lens calibration, camera position, search region and minimum blob size
+stay per camera.
 
 SENDING (--mac): every frame with a ball sends one UDP message to the Mac,
 port 5005:  {"cam", "frame_id", "t", "u", "v", "r"}  (t in seconds, wall clock).
@@ -69,7 +86,8 @@ class DualStackServer(ThreadingHTTPServer):
     def server_bind(self):
         self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         super().server_bind()
-from urllib.parse import parse_qs, urlparse
+import urllib.request
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import cv2
 from picamera2 import Picamera2
@@ -84,11 +102,29 @@ lock = threading.Lock()
 st = {"frame": None, "mask": None, "ball": None, "cands": [], "view": "camera", "roi": None,
       "sent": 0, "age_ms": 0.0,
       "fps": 0.0, "hit_rate": 0.0, "frame_id": 0, "settings": dict(bd.DEFAULTS),
-      "msg": "click on the ball to set its color"}
+      "msg": "click on the ball to set its color", "link": "not linked (no --peer)", "md": None}
 picam2 = None
 sender = None      # (socket, (mac_ip, port), cam) when --mac is given
 READOUT_S = 1 / 56.0   # time to read all rows; replaced from the sensor mode at start
 MAC_PORT = 5005
+peer = None            # "http://<other pi>:8000" when --peer is given
+# Settings the two cameras share (light + ball color). Everything else stays per camera.
+SHARED = ("exposure_us", "gain", "colour_gains", "h_min", "h_max", "s_min", "v_min",
+          "min_fill", "still_diff", "ignore_still", "close_px", "open", "profile")
+
+# Light profiles: starting exposure for each kind of light. The gain (brightness)
+# and white balance are measured on the spot; anything you Save under a profile
+# (ball color, exposure, white balance) replaces these starters next time.
+PROFILES = {
+    "indoor": {"label": "Indoor (room lights)", "exposure_us": 6000},
+    "sun":    {"label": "Outdoor sun",          "exposure_us": 1000},
+    "shade":  {"label": "Outdoor cloudy/shade", "exposure_us": 2000},
+    "dusk":   {"label": "Dusk / floodlights",   "exposure_us": 4000},
+}
+PROFILES_FILE = "light_profiles.json"
+COLOR_KEYS = ("h_min", "h_max", "s_min", "v_min", "min_fill", "still_diff", "ignore_still", "close_px", "open")
+BALL_STARTER = dict(bd.DEFAULTS, open=1)     # starting colors; replaced by bd.BALLS["avp"] with --beach
+N_CANDIDATES = 5                     # blobs sent to the Mac per frame
 
 
 def boot_to_wall():
@@ -105,6 +141,109 @@ def apply_camera(s):
     picam2.set_controls({"AeEnable": False, "ExposureTime": int(s["exposure_us"]),
                          "AnalogueGain": float(s["gain"]),
                          "AwbEnable": False, "ColourGains": tuple(s["colour_gains"])})
+
+
+def load_profiles():
+    try:
+        with open(PROFILES_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def profile_values(name):
+    """Starter values for a profile, replaced by whatever was saved under it."""
+    v = {k: BALL_STARTER[k] for k in COLOR_KEYS}
+    v["exposure_us"] = PROFILES[name]["exposure_us"]
+    v.update(load_profiles().get(name, {}))
+    return v
+
+
+def gain_for(auto_exp, auto_gain, exposure):
+    """Same brightness as auto exposure: brightness ~ exposure x gain."""
+    return round(min(max(auto_gain * auto_exp / exposure, 1.0), 16.0), 2)
+
+
+def measure_light(s, wb=True):
+    """Let auto exposure (and white balance) run 2 s, then lock: gain chosen so the
+    picture is as bright as auto made it, at OUR (short) exposure."""
+    picam2.set_controls({"AeEnable": True, "AwbEnable": wb})
+    time.sleep(2.0)
+    with lock:
+        md = dict(st["md"] or {})
+    if md:
+        s["gain"] = gain_for(md["ExposureTime"], md["AnalogueGain"], s["exposure_us"])
+        if wb:
+            s["colour_gains"] = [float(x) for x in md["ColourGains"]]
+    apply_camera(s)
+
+
+def peer_url(host, port):
+    if ":" in host and not host.startswith("["):        # IPv6 address -> [addr] in a URL
+        host = "[" + host.replace("%", "%25") + "]"
+    return f"http://{host}:{port}"
+
+
+def shared_of(s):
+    return {k: s[k] for k in SHARED if k in s}
+
+
+def fetch_from_peer():
+    """The other camera's shared settings, or None if it isn't running."""
+    try:
+        with urllib.request.urlopen(f"{peer}/state", timeout=2) as r:
+            return shared_of(json.loads(r.read())["settings"])
+    except Exception:
+        return None
+
+
+def push_to_peer(save=False):
+    """Send our shared settings to the other camera (in the background)."""
+    if not peer:
+        return
+    with lock:
+        data = shared_of(st["settings"])
+
+    def go():
+        q = urlencode({"s": json.dumps(data), "save": int(save)})
+        try:
+            urllib.request.urlopen(f"{peer}/link?{q}", timeout=2).read()
+            text = "LINKED: other camera updated" + (" and saved" if save else "")
+        except Exception:
+            text = f"other camera NOT reachable ({peer}): settings only changed here"
+        with lock:
+            st["link"] = text
+    threading.Thread(target=go, daemon=True).start()
+
+
+def take_shared(s, data):
+    """Copy shared settings into s with the right types."""
+    for k, v in data.items():
+        if k not in SHARED:
+            continue
+        if k == "colour_gains":
+            s[k] = [float(x) for x in v]
+        elif k == "profile":
+            if v in PROFILES:
+                s[k] = v
+        elif k in ("gain", "min_fill"):
+            s[k] = float(v)
+        else:
+            s[k] = int(float(v))
+
+
+def save_settings(cam):
+    """Save the current settings, and store them under the current light profile."""
+    with lock:
+        s = dict(st["settings"])
+    with open(settings_path(cam), "w") as f:
+        json.dump(s, f, indent=2)
+    name = s.get("profile")
+    if name in PROFILES:
+        profs = load_profiles()
+        profs[name] = {k: v for k, v in shared_of(s).items() if k not in ("profile", "gain")}
+        with open(PROFILES_FILE, "w") as f:
+            json.dump(profs, f, indent=2)
 
 
 def camera_loop():
@@ -130,9 +269,16 @@ def camera_loop():
                 fid = st["frame_id"]
             if ball is not None:
                 # Rolling-shutter time of the ball's row (see the top of this file).
-                t = frame_start + (ball["v"] / MAIN_SIZE[1]) * READOUT_S - exposure_s / 2
-                msg = {"cam": cam, "frame_id": fid, "t": round(t, 6),
-                       "u": round(ball["u"], 2), "v": round(ball["v"], 2), "r": round(ball["r"], 1)}
+                def row_time(v):
+                    return round(frame_start + (v / MAIN_SIZE[1]) * READOUT_S - exposure_s / 2, 6)
+                t = row_time(ball["v"])
+                # "c" = ALL candidates that passed (best first), each with its own row time,
+                # for the Mac's physics filter. u/v/r = the best one (older Mac code uses only that).
+                top = bd.top_candidates(cands, N_CANDIDATES)
+                msg = {"cam": cam, "frame_id": fid, "t": t,
+                       "u": round(ball["u"], 2), "v": round(ball["v"], 2), "r": round(ball["r"], 1),
+                       "c": [[round(c["u"], 2), round(c["v"], 2), round(c["r"], 1), row_time(c["v"])]
+                             for c in top]}
                 sock.sendto(json.dumps(msg).encode(), addr)
                 st["sent"] += 1
             elif n % 25 == 0:                    # heartbeat, about twice a second
@@ -142,7 +288,7 @@ def camera_loop():
         n += 1
         hits += ball is not None
         with lock:
-            st.update(frame=frame, mask=mask, ball=ball, cands=cands)
+            st.update(frame=frame, mask=mask, ball=ball, cands=cands, md=md)
             st["frame_id"] += 1
         if time.time() - t0 >= 1.0:              # stats once a second
             with lock:
@@ -158,7 +304,7 @@ def render():
                 if sender else "")
         info = (f"{st['fps']:.0f} fps   ball found in {100 * st['hit_rate']:.0f}% of frames{send}\n"
                 f"H {s['h_min']}-{s['h_max']}  S>={s['s_min']}  V>={s['v_min']}   "
-                f"exp {s['exposure_us'] / 1000:.1f} ms  gain {s['gain']:.1f}")
+                f"exp {s['exposure_us'] / 1000:.1f} ms  gain {s['gain']:.1f}   light: {s.get('profile', '?')}")
     if frame is None:
         return None
     img = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR) if view == "mask" else frame
@@ -173,18 +319,21 @@ img{width:100%%;max-width:1152px;cursor:crosshair;display:block}
 .c{padding:6px 10px}label{display:inline-block;width:150px}input[type=range]{width:300px}
 button{margin-right:6px}</style></head><body>
 <img id="im" src="/stream.mjpg">
-<div class="c"><b>Camera %(cam)s</b> &nbsp; <span id="msg"></span><br>
+<div class="c"><b>Camera %(cam)s</b> &nbsp; <span id="msg"></span><br><span id="link" style="color:#8cf"></span><br>
 <button onclick="go('/view?mode=camera')">camera view</button>
 <button onclick="go('/view?mode=mask')">mask view</button>
 <button onclick="go('/save')">Save settings</button><br>
+light: <span id="prof"></span> <button onclick="go('/remeasure')">Re-measure brightness</button><br>
 <div id="sl"></div></div>
 <script>
 const S=[["h_min","hue min",0,179],["h_max","hue max",0,179],["s_min","saturation min",0,255],
  ["v_min","brightness min",0,255],["min_fill","roundness min",0,1,0.05],
  ["exposure_us","exposure (us)",500,20000,100],["gain","gain",1,16,0.1],
- ["still_diff","'not moving' below",0,80],["ignore_still","ignore still things (1=on)",0,1]];
+ ["still_diff","'not moving' below",0,80],["close_px","fill gaps (px)",3,25,2],["ignore_still","ignore still things (1=on)",0,1]];
 function go(u){fetch(u).then(r=>r.json()).then(show)}
-function show(j){document.getElementById('msg').textContent=j.msg;
+function show(j){document.getElementById('msg').textContent=j.msg;document.getElementById('link').textContent=j.link||'';
+ if(j.profiles)document.getElementById('prof').innerHTML=j.profiles.map(([k,l,sv])=>
+  `<button onclick="go('/profile?name=${k}')" style="${j.settings.profile===k?'background:#4c4;font-weight:bold':''}">${l}${sv?' *':''}</button>`).join('')+' <small>(* = has saved values)</small>';
  for(const [k]of S){const e=document.getElementById(k);if(e&&document.activeElement!==e){e.value=j.settings[k];
  document.getElementById(k+'_v').textContent=j.settings[k]}}}
 let h='';for(const [k,n,a,b,st]of S)h+=`<label>${n}</label><input type=range id=${k} min=${a} max=${b} step=${st||1}
@@ -212,8 +361,10 @@ def make_handler(cam):
         def state(self):
             with lock:
                 ball = st["ball"]
-                body = {"settings": st["settings"], "msg": st["msg"], "fps": st["fps"],
+                body = {"settings": st["settings"], "msg": st["msg"], "fps": st["fps"], "link": st["link"],
                         "ball": None if ball is None else {k: ball[k] for k in ("u", "v", "r", "fill")}}
+            saved = load_profiles()
+            body["profiles"] = [[k, p["label"], k in saved] for k, p in PROFILES.items()]
             self.reply(json.dumps(body).encode(), "application/json")
 
         def do_GET(self):
@@ -251,6 +402,8 @@ def make_handler(cam):
                         st["settings"] = bd.settings_from_sample(st["settings"], hsv)
                         st["msg"] = (f"clicked color H{hsv[0]} S{hsv[1]} V{hsv[2]} -> ranges set. "
                                      "Check the mask view; Save when happy.")
+                if hsv[1] >= 60:
+                    push_to_peer()
                 self.state()
             elif url.path == "/set":
                 with lock:
@@ -262,18 +415,59 @@ def make_handler(cam):
                     s = dict(st["settings"])
                 if "exposure_us" in q or "gain" in q:
                     apply_camera(s)
+                if any(k in SHARED for k in q):
+                    push_to_peer()
                 self.state()
             elif url.path == "/view":
                 with lock:
                     st["view"] = q.get("mode", "camera")
                 self.state()
             elif url.path == "/save":
+                save_settings(cam)
+                with lock:
+                    st["msg"] = f"saved {settings_path(cam)}" + (" (other camera saves too)" if peer else "")
+                push_to_peer(save=True)
+                self.state()
+            elif url.path == "/profile":         # switch light profile (both cameras)
+                name = q.get("name")
+                if name in PROFILES:
+                    with lock:
+                        s = dict(st["settings"])
+                        st["msg"] = f"switching to '{PROFILES[name]['label']}': measuring the light (2 s)..."
+                    vals = profile_values(name)
+                    take_shared(s, vals)
+                    s["profile"] = name
+                    s["exposure_us"] = min(s["exposure_us"], st["frame_us"] - 500)
+                    measure_light(s, wb="colour_gains" not in vals)   # saved white balance is kept
+                    with lock:
+                        st["settings"] = s
+                        st["msg"] = (f"light: {PROFILES[name]['label']}"
+                                     + (" (your saved values)" if name in load_profiles() else
+                                        " (starter values: click the ball, then Save)"))
+                    push_to_peer()
+                self.state()
+            elif url.path == "/remeasure":       # light changed: new gain, keep everything else
                 with lock:
                     s = dict(st["settings"])
-                with open(settings_path(cam), "w") as f:
-                    json.dump(s, f, indent=2)
+                measure_light(s, wb=False)
                 with lock:
-                    st["msg"] = f"saved {settings_path(cam)}"
+                    st["settings"] = s
+                    st["msg"] = f"brightness re-measured: gain {s['gain']}"
+                push_to_peer()
+                self.state()
+            elif url.path == "/link":            # settings sent by the other camera (not sent back)
+                data = json.loads(q.get("s", "{}"))
+                with lock:
+                    take_shared(st["settings"], data)
+                    s = dict(st["settings"])
+                    st["link"] = "LINKED: settings received from the other camera"
+                    prof = PROFILES.get(st["settings"].get("profile"), {}).get("label", "?")
+                    st["msg"] = f"light: {prof} (set from the other camera)"
+                apply_camera(s)
+                if q.get("save") == "1":
+                    save_settings(cam)
+                    with lock:
+                        st["link"] += " and saved"
                 self.state()
             elif url.path == "/state":
                 self.state()
@@ -294,14 +488,14 @@ def my_ip():
 
 
 def main():
-    global picam2, sender, READOUT_S
+    global picam2, sender, READOUT_S, peer
     ap = argparse.ArgumentParser()
     ap.add_argument("cam", choices=["A", "B"])
     ap.add_argument("--exposure", type=int, help="exposure in microseconds (default 4000, or saved)")
     ap.add_argument("--gain", type=float, help="analogue gain (default: keep auto brightness)")
     ap.add_argument("--relight", action="store_true",
-                    help="ignore the SAVED exposure / gain / white balance and measure the light fresh "
-                         "(use when the light changed, e.g. home -> beach; --beach does this too)")
+                    help="ignore the values SAVED under the light profile: starter exposure, "
+                         "default ball colors, fresh white balance")
     ap.add_argument("--fps", type=float, default=50, help="frame rate (max ~56 in this mode)")
     ap.add_argument("--court", nargs=2, type=float, default=[1.16, 0.54], metavar=("L", "W"),
                     help="court dot-to-dot size in meters (default 1.16 0.54)")
@@ -311,6 +505,12 @@ def main():
     ap.add_argument("--ball-diameter", type=float, default=0.067, help="ball diameter in m (tennis 0.067)")
     ap.add_argument("--roi-margin", type=float, default=0.25, help="search this far outside the court lines (m)")
     ap.add_argument("--min-area", type=int, help="smallest blob area in px (default 60, or saved)")
+    ap.add_argument("--peer", help="the OTHER camera's Pi (name or IP): share exposure, gain, white balance "
+                                   "and ball color with it")
+    ap.add_argument("--profile", choices=list(PROFILES),
+                    help="light profile at start (default: indoor, or sun with --beach)")
+    ap.add_argument("--port", type=int, default=PORT, help="web page port (default 8000)")
+    ap.add_argument("--peer-port", type=int, default=PORT, help="the other camera's web port (default 8000)")
     ap.add_argument("--beach", action="store_true",
                     help="beach preset: volleyball (0.21 m), 16 x 8 m court, search up to 12 m high "
                          "and 4 m outside the lines, small blobs allowed (far ball)")
@@ -320,8 +520,10 @@ def main():
         args.roi_height = max(args.roi_height, 12.0)
         args.roi_margin = max(args.roi_margin, 4.0)
         if args.min_area is None:
-            args.min_area = 12
+            args.min_area = 8        # far ball with its black panels showing: few yellow pixels
     bd.BALL_RADIUS = args.ball_diameter / 2
+    if args.beach:
+        BALL_STARTER.update(bd.BALLS["avp"])
     if args.beach:
         bd.REST_MARGIN = args.roi_margin    # a ball lying in the sand outside the lines still counts
     cam = args.cam
@@ -378,23 +580,32 @@ def main():
     md = picam2.capture_metadata()
     auto_exp, auto_gain = md["ExposureTime"], md["AnalogueGain"]
     print(f"auto settled: exposure {auto_exp} us, gain {auto_gain:.2f}, colour gains {md['ColourGains']}")
-    if args.relight or args.beach:
-        # Saved light settings were made somewhere else (e.g. a dark room): start fresh.
-        for k in ("exposure_us", "gain", "colour_gains"):
-            s.pop(k, None)
-        if args.beach and not args.exposure:
-            args.exposure = 1500      # bright sun: short exposure stops a fast ball (raise at dusk)
-    s.setdefault("colour_gains", list(md["ColourGains"]))
-    exposure = args.exposure or s.get("exposure_us", 4000)
-    exposure = min(exposure, frame_us - 500)      # can't be longer than one frame
-    if args.gain:
-        gain = args.gain
-    elif "gain" in s and not args.exposure:
-        gain = s["gain"]
-    else:
-        # Same brightness as auto: brightness ~ exposure x gain.
-        gain = min(max(auto_gain * auto_exp / exposure, 1.0), 16.0)
-    s["exposure_us"], s["gain"] = int(exposure), round(float(gain), 2)
+    profile = args.profile or ("sun" if args.beach else "indoor")
+    vals = {k: BALL_STARTER[k] for k in COLOR_KEYS}
+    vals["exposure_us"] = PROFILES[profile]["exposure_us"]
+    if not args.relight:
+        vals = profile_values(profile)
+    take_shared(s, vals)
+    s["profile"] = profile
+    if "colour_gains" not in vals:
+        s["colour_gains"] = [float(x) for x in md["ColourGains"]]   # measured just now
+    exposure = min(args.exposure or s["exposure_us"], frame_us - 500)   # can't be longer than one frame
+    gain = args.gain or gain_for(auto_exp, auto_gain, exposure)          # brightness measured just now
+    s["exposure_us"], s["gain"] = int(exposure), float(gain)
+    st["frame_us"] = frame_us
+    print(f"light profile: {PROFILES[profile]['label']}"
+          + (" (saved values)" if profile in load_profiles() and not args.relight else " (starter values)"))
+    if args.peer:
+        peer = peer_url(args.peer, args.peer_port)
+        got = fetch_from_peer()
+        if got:
+            take_shared(s, got)
+            s["exposure_us"] = min(s["exposure_us"], frame_us - 500)
+            st["link"] = f"LINKED: copied the other camera's settings at start ({args.peer})"
+        else:
+            st["link"] = (f"other camera ({args.peer}) not running yet: using this camera's own "
+                          "measurement; it copies these when it starts")
+        print(st["link"])
     st["settings"] = s
     apply_camera(s)
     print(f"locked: exposure {s['exposure_us']} us, gain {s['gain']}, white balance fixed")
@@ -402,9 +613,9 @@ def main():
         print("  (gain at its max: the room is dark for this exposure; more light helps)")
 
     threading.Thread(target=camera_loop, daemon=True).start()
-    server = DualStackServer(("::", PORT), make_handler(cam))
+    server = DualStackServer(("::", args.port), make_handler(cam))
     server.daemon_threads = True
-    print(f"camera {cam} BALL LIVE VIEW: http://{my_ip()}:{PORT}   (Ctrl+C to quit)")
+    print(f"camera {cam} BALL LIVE VIEW: http://{my_ip()}:{args.port}   (Ctrl+C to quit)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

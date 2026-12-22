@@ -12,6 +12,12 @@
 #   ./go.sh tracker [beach]   restart only the 3D tracker
 #   ./go.sh stop      stop the camera programs on both Pis
 #   ./go.sh off       shut both Pis down (wait for the green LEDs to stop)
+#   ./go.sh doctor    NO Pis needed: checks the Mac (Python packages, time server,
+#                     calibration, SSH key, ports) + a self-test with fake cameras.
+#                     Run it before leaving for the court.
+#   ./go.sh demo [easy]   NO Pis needed: fake beach cameras (ball + shadow, heads,
+#                     clutter) -> the real tracker's 3D window. gray = old method,
+#                     green = physics filter. 'easy' = ball detected more reliably.
 #
 # Every step prints OK / PROBLEM in plain words and tells you what to do.
 
@@ -96,6 +102,22 @@ mac_prepare() {
   ok "Mac addresses: ${v4:-no IPv4} $(mac_addresses | tr ' ' '\n' | grep : )"
 }
 
+# ---------------------------------------------------------------- calibration sets
+# Home (table dots) and beach (court corners) need DIFFERENT camera positions
+# (R, t), but the tracker, court app and Pis all read calibration/cam_A/B.json.
+# So each place keeps its own copy in calibration/sets/<place>/ and go.sh puts
+# the right one in place before every session.
+use_set() {   # $1 = home|beach ; returns 1 if that place has no saved set yet
+  local d="$ROOT/calibration/sets/$1"
+  if [ -f "$d/cam_A.json" ] && [ -f "$d/cam_B.json" ]; then
+    cp "$d/cam_A.json" "$d/cam_B.json" "$ROOT/calibration/" && ok "using the $1 calibration (calibration/sets/$1)"
+  else return 1; fi
+}
+save_set() {  # $1 = place: keep the current cam_A/B.json as that place's set
+  mkdir -p "$ROOT/calibration/sets/$1"
+  cp "$ROOT/calibration/cam_A.json" "$ROOT/calibration/cam_B.json" "$ROOT/calibration/sets/$1/"
+}
+
 # ---------------------------------------------------------------- per-Pi steps
 push_code() {
   say "Copying the latest code + calibration to the Pis"
@@ -103,6 +125,9 @@ push_code() {
     if scp -q $SSH_OPTS -o BatchMode=yes "$ROOT"/pi/*.py "$ROOT"/pi/pod_prepare.sh \
          "$ROOT/calibration/cam_$cam.json" "$(pod_user "$cam")@$(host_of "$cam"):" ; then
       ok "camera $cam: pi/*.py + cam_$cam.json copied"
+      mkdir -p "$ROOT/calibration/light_backup"      # keep a copy of the saved light profiles on the Mac
+      scp -q $SSH_OPTS -o BatchMode=yes "$(pod_user "$cam")@$(host_of "$cam"):light_profiles.json" \
+        "$ROOT/calibration/light_backup/light_profiles_$cam.json" 2>/dev/null
     else bad "camera $cam: copy failed"; fi
   done
 }
@@ -147,16 +172,25 @@ stop_cams() {   # [b]all_live trick: the pattern must not match this ssh command
 }
 
 start_cams() {   # $1 = extra ball_live.py options
-  say "Starting the ball detector on each camera"
+  say "Starting the ball detector on each camera (A first, then B linked to A)"
   stop_cams; sleep 2
+  local first=yes
   for cam in $(pods_found); do
-    local mac; eval "mac=\$MACSEEN_$cam"; [ -n "$mac" ] || mac=$(mac_seen_by "$cam")
-    on_pod "$cam" "cd ~ && nohup setsid python3 ball_live.py $cam --mac '$mac' $1 > ball_live.log 2>&1 < /dev/null &"
+    local mac other peer=""; eval "mac=\$MACSEEN_$cam"; [ -n "$mac" ] || mac=$(mac_seen_by "$cam")
+    [ "$cam" = A ] && other=B || other=A
+    # The Pis reach each other by name (works on home Wi-Fi and the hotspot).
+    [ -n "$(host_of $other)" ] && peer="--peer $(pod_user $other).local"
+    # The second camera copies the first one's light + ball color, so let A settle first.
+    [ $first = no ] && { echo "   waiting for camera A to measure the light (5 s)..."; sleep 5; }
+    on_pod "$cam" "cd ~ && nohup setsid python3 ball_live.py $cam --mac '$mac' $peer $1 > ball_live.log 2>&1 < /dev/null &"
+    first=no
   done
   echo "   waiting for the cameras to settle (8 s)..."; sleep 8
   for cam in $(pods_found); do
     if on_pod "$cam" "pgrep -f '[b]all_live.py' >/dev/null"; then
       ok "camera $cam running, sending to the Mac  (log on the Pi: ~/ball_live.log)"
+      on_pod "$cam" "grep -E 'light profile|LINKED|not running yet|locked:' ~/ball_live.log" | sed 's/^/        /'
+      check_fps "$cam"
     else
       bad "camera $cam: ball_live.py stopped. Last lines of its log:"
       on_pod "$cam" "tail -15 ~/ball_live.log" | sed 's/^/      /'
@@ -164,11 +198,24 @@ start_cams() {   # $1 = extra ball_live.py options
   done
 }
 
+check_fps() {   # is the Pi keeping up? (asks the camera page, on the Pi itself)
+  local fps
+  fps=$(on_pod "$1" "curl -s --max-time 3 http://localhost:8000/state" 2>/dev/null \
+        | python3 -c "import json,sys; print(round(json.load(sys.stdin)['fps']))" 2>/dev/null)
+  if [ -z "$fps" ]; then warn "camera $1: could not read its frame rate"
+  elif [ "$fps" -ge 40 ]; then ok "camera $1: $fps frames/s"
+  elif [ "$fps" -ge 25 ]; then warn "camera $1: only $fps frames/s (aim ~50). Works, fast balls get fewer points."
+  else bad "camera $1: only $fps frames/s: the Pi can't keep up (too hot? see temperature above; or detector settings too heavy)"
+  fi
+}
+
 open_views() {
   local a b; a=$(host_of A); b=$(host_of B)
   local url="file://$ROOT/mac/both_views.html?a=${a:-ryanbjork02.local}&b=${b:-ryanbjork01.local}"
   open "$url" 2>/dev/null || echo "   open in a browser: $url"
-  ok "camera views opened in the browser (click the ball there to set its color, then Save)"
+  ok "camera views opened in the browser"
+  echo "      Controls (ball color, light profile buttons, sliders): click 'controls' above a camera."
+  echo "      Changes on one camera are copied to the other (linked)."
 }
 
 run_tracker() {   # $1 = extra tracker options
@@ -186,8 +233,19 @@ court_step() {
   echo "      -> Mark cone corner -> Calibrate -> check the drawn lines -> Save."
   python3 "$ROOT/mac/court_app.py" --pi-a "$(host_of A)" --pi-b "$(host_of B)" --preset beach &
   local app=$!; sleep 2; open http://localhost:8090
-  read -r -p "   Press Enter here when BOTH cameras are saved... "
+  touch "$ROOT/calibration/.court_start"
+  while true; do
+    read -r -p "   Press Enter here when BOTH cameras are saved... "
+    local missing=""
+    for cam in A B; do
+      [ "$ROOT/calibration/cam_$cam.json" -nt "$ROOT/calibration/.court_start" ] || missing="$missing $cam"
+    done
+    [ -z "$missing" ] && break
+    bad "not saved yet for camera(s):$missing (press Save in the page for each camera)"
+    ask "Go on anyway with the OLD calibration for those?" && break
+  done
   kill $app 2>/dev/null
+  save_set beach && ok "saved as the beach calibration (calibration/sets/beach)"
   push_code       # sends the new cam_A/B.json to the Pis
 }
 
@@ -223,33 +281,111 @@ cmd_check() {
 }
 
 cmd_home() {
+  say "Calibration"
+  use_set home || warn "no calibration/sets/home: using calibration/cam_A/B.json as they are"
   cmd_check
-  start_cams ""
+  start_cams "--profile indoor"
   open_views
   run_tracker ""
 }
 
 cmd_beach() {
   echo -e "${B}BEACH SESSION${N}  (Mac, both Pis and iPhone hotspot on; hotspot screen open)"
+  say "Light"
+  echo "   1 = sun   2 = cloudy / shade   3 = dusk / floodlights   (change any time with the buttons in the camera page)"
+  local l; read -r -p "   Which light right now? [1] " l
+  case "$l" in 2) LIGHT=shade;; 3) LIGHT=dusk;; *) LIGHT=sun;; esac
+  ok "starting with the '$LIGHT' light profile"
+  say "Calibration"
+  local have_beach=yes
+  use_set beach || { have_beach=no; warn "no beach calibration saved yet"; }
   cmd_check
-  if ask "Calibrate the court now? (y = first run at this court / cameras moved)"; then
-    start_cams "--beach --no-roi"
+  echo; echo "   Every time the cameras are set up at a court they must be calibrated again"
+  echo "   (only answer n if they have NOT moved since the last calibration)."
+  if ask "Calibrate the court now?"; then
+    start_cams "--beach --no-roi --profile $LIGHT"
     court_step
+    start_cams "--beach --profile $LIGHT"
+  elif [ $have_beach = yes ]; then
+    start_cams "--beach --profile $LIGHT"
+  else
+    bad "no beach calibration: the cameras search the whole picture and the 3D tracker will be WRONG."
+    start_cams "--beach --no-roi --profile $LIGHT"
   fi
-  start_cams "--beach"
   open_views
   run_tracker "--beach"
 }
 
+cmd_doctor() {
+  say "Mac check (no Pis needed)"
+  local probs=0
+  command -v python3 >/dev/null && ok "python3 $(python3 -c 'import sys; print(sys.version.split()[0])')" || { bad "python3 missing"; probs=1; }
+  for m in cv2 numpy matplotlib; do
+    python3 -c "import $m" 2>/dev/null && ok "Python package $m" || { bad "Python package $m missing (pip3 install opencv-python numpy matplotlib)"; probs=1; }
+  done
+  [ -x /opt/homebrew/sbin/chronyd ] && ok "chrony installed (time server)" || { bad "chrony missing: brew install chrony"; probs=1; }
+  for cam in A B; do
+    python3 -c "import json,sys; d=json.load(open('$ROOT/calibration/cam_$cam.json')); sys.exit(0 if 'R' in d and 'K' in d else 1)" 2>/dev/null \
+      && ok "calibration/cam_$cam.json (lens + position)" || { bad "calibration/cam_$cam.json missing or has no position"; probs=1; }
+  done
+  [ -f "$ROOT/calibration/sets/home/cam_A.json" ] && ok "home calibration set saved" || warn "no calibration/sets/home"
+  [ -f "$ROOT/calibration/sets/beach/cam_A.json" ] && ok "beach calibration set saved" \
+    || warn "no beach calibration yet: answer y to 'Calibrate the court now?' at the beach (normal for the first trip)"
+  [ -f ~/.ssh/id_ed25519 ] && ok "SSH key exists (./go.sh setup done)" || warn "no SSH key yet: run ./go.sh setup at home with the Pis on"
+  for f in pi/ball_live.py pi/ball_detect.py pi/pod_prepare.sh mac/tracker.py mac/ball_filter.py mac/court_app.py mac/both_views.html; do
+    [ -f "$ROOT/$f" ] || { bad "$f missing"; probs=1; }
+  done
+  if lsof -nP -iUDP:5005 >/dev/null 2>&1; then warn "UDP port 5005 is in use (a tracker already running? close it first)"
+  else ok "port 5005 free for the tracker"; fi
+  local v4; v4=$(ipconfig getifaddr en0 2>/dev/null)
+  ok "Mac network: ${v4:-no IPv4 address}"
+
+  say "Self-test: fake beach cameras -> tracker -> physics filter (~30 s)"
+  python3 "$ROOT/sandbox/fake_beach_pis.py" --setup || { bad "could not make the fake cameras"; return 1; }
+  local log out
+  python3 "$ROOT/mac/tracker.py" --beach --no-plot --duration 22 --calib "$ROOT/sandbox/fake_beach_calib" > /dev/null 2>&1 &
+  local trk=$!; sleep 2
+  python3 "$ROOT/sandbox/fake_beach_pis.py" --duration 18 --ball-score 0.8 1.3 --drop 0.05 > /dev/null
+  wait $trk
+  log=$(ls -t "$ROOT"/mac/logs/track_*.csv | head -1)
+  out=$(python3 "$ROOT/sandbox/fake_beach_pis.py" --check "$log")
+  echo "$out" | sed 's/^/      /'
+  # pass = at least 98% of the filter's points are the ball, and >= 85% of flight time found
+  if echo "$out" | python3 -c "
+import re, sys
+t = sys.stdin.read()
+good = re.search(r'^ball: \d+ points, (\d+)% are the ball', t, re.M)
+cov = re.search(r'found at (\d+)%', t)
+sys.exit(0 if good and cov and int(good.group(1)) >= 98 and int(cov.group(1)) >= 85 else 1)"; then
+    ok "tracker + physics filter work (fake cameras)"
+  else bad "self-test result is worse than expected (>= 98% ball points, >= 85% of flight time): tell Claude"; probs=1; fi
+  rm -f "$log"
+  echo; [ $probs = 0 ] && ok "Mac side ready." || bad "fix the problems above before the session."
+}
+
+cmd_demo() {
+  say "Demo: fake beach cameras -> 3D tracker (close the window to stop)"
+  echo "   gray dots = old method (best blob per camera), green line = physics filter"
+  local extra=""; [ "$1" = easy ] && extra="--ball-score 0.8 1.3 --drop 0.05"
+  python3 "$ROOT/sandbox/fake_beach_pis.py" --setup
+  python3 "$ROOT/sandbox/fake_beach_pis.py" --duration 3600 $extra > /dev/null &
+  local fake=$!
+  trap "kill $fake 2>/dev/null" EXIT
+  python3 "$ROOT/mac/tracker.py" --beach --calib "$ROOT/sandbox/fake_beach_calib"
+  echo "   Compare with the truth:  python3 sandbox/fake_beach_pis.py --check \$(ls -t mac/logs/track_*.csv | head -1)"
+}
+
 case "$1" in
+  demo)    cmd_demo "$2" ;;
+  doctor)  cmd_doctor ;;
   setup)   cmd_setup ;;
   home)    cmd_home ;;
   beach)   cmd_beach ;;
   check)   cmd_check ;;
   views)   find_pods; open_views ;;
-  tracker) [ "$2" = beach ] && run_tracker "--beach" || run_tracker "" ;;
+  tracker) if [ "$2" = beach ]; then use_set beach; run_tracker "--beach"; else use_set home; run_tracker ""; fi ;;
   stop)    find_pods; stop_cams; ok "camera programs stopped" ;;
   off)     find_pods; for cam in $(pods_found); do on_pod "$cam" "sudo -n poweroff" 2>/dev/null; ok "camera $cam shutting down"; done
            echo "   Unplug only after the green LEDs stop blinking." ;;
-  *)       sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)       sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

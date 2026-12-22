@@ -25,6 +25,15 @@ THE STEPS FOR EACH BALL POSITION
    point that best fits both rays (least squares on 4 equations, 3 unknowns).
 4. Check: the two rays never meet exactly; the gap between them tells us if
    the pairing was right. A big gap = wrong match or bad detection -> skip.
+
+TWO RESULTS, SHOWN TOGETHER
+- GRAY  "raw": each camera's single best blob, paired as above. Fooled by
+  shadows / people whenever the best blob in a picture is not the ball.
+- GREEN "ball": the PHYSICS FILTER (ball_filter.py). The Pis send up to 5
+  candidates per frame; every A candidate is paired with every B candidate
+  (B slid to A's time), impossible 3D points are dropped, and only points
+  that line up into a gravity parabola over time are accepted.
+The log gets both, column "kind" = raw / ball.
 """
 import argparse
 import collections
@@ -41,10 +50,13 @@ os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
 import cv2
 import numpy as np
 
+import ball_filter as bf
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = 5005
 MAX_GAP = 0.08       # s: B detections around A's time must be at most this far apart
 MAX_RAY_GAP = 0.03   # m: skip points whose two rays miss each other by more
+MAX_PIX = 90         # px: a candidate can move at most this far between two frames of one camera
 TRAIL_S = 3.0        # s of trail shown in the plot
 
 
@@ -81,7 +93,7 @@ def ray_gap(cam_a, xa, cam_b, xb):
 
 
 class Tracker:
-    def __init__(self, cams, log_path):
+    def __init__(self, cams, log_path, court=(1.16, 0.54), preset="home", max_gap=None):
         self.A, self.B = cams
         self.det = {"A": collections.deque(maxlen=400), "B": collections.deque(maxlen=400)}
         self.pending_a = collections.deque()
@@ -89,10 +101,15 @@ class Tracker:
         self.stats = collections.defaultdict(lambda: collections.deque(maxlen=200))
         self.counts = collections.Counter()
         self.lock = threading.Lock()
+        # physics filter: every candidate of every frame
+        self.filter = bf.BallFilter(court, preset, **({"max_gap": max_gap} if max_gap else {}))
+        self.frames = {"A": collections.deque(maxlen=60), "B": collections.deque(maxlen=60)}
+        self.pending_fa = collections.deque()
+        self.ball = collections.deque(maxlen=5000)     # (t, x, y, z, gap) accepted by the filter
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         self.log = open(log_path, "w", newline="", buffering=1)   # line-buffered: readable while running
         self.csv = csv.writer(self.log)
-        self.csv.writerow(["t", "x", "y", "z", "ray_gap_m", "uA", "vA", "uB", "vB"])
+        self.csv.writerow(["t", "x", "y", "z", "ray_gap_m", "uA", "vA", "uB", "vB", "kind", "track"])
 
     def add(self, msg, arrived):
         cam = msg["cam"]
@@ -108,11 +125,20 @@ class Tracker:
         c = self.A if cam == "A" else self.B
         xy = c.normalize(msg["u"], msg["v"])
         rec = (msg["t"], xy, msg["u"], msg["v"])
+        # All candidates of this frame (older Pi code sends only the best one).
+        raw = msg.get("c") or [[msg["u"], msg["v"], msg.get("r", 0), msg["t"]]]
+        frame = []
+        for u, v, _r, tc in raw:
+            frame.append((tc, c.normalize(u, v), u, v))
+        frame.sort(key=lambda f: f[0])        # time order (rolling shutter: lower rows later)
         with self.lock:
             self.det[cam].append(rec)
+            self.frames[cam].append(frame)
             if cam == "A":
                 self.pending_a.append(rec)
+                self.pending_fa.append(frame)
             self.process()
+            self.process_filter()
 
     def b_at(self, t):
         """B's normalized position interpolated to time t, or a reason why not."""
@@ -141,8 +167,10 @@ class Tracker:
             ta, xa, ua, va = self.pending_a[0]
             b, why = self.b_at(ta)
             if why == "wait":
-                # Keep waiting unless B is clearly past this time without a match.
-                if newest_b < ta and time.time() - ta < 0.5:
+                # Keep waiting for B's later frame, unless A is already 0.5 s further
+                # (camera times, not the Mac's clock: messages may be handled in batches).
+                newest_a = self.det["A"][-1][0] if self.det["A"] else ta
+                if newest_b < ta and newest_a - ta < 0.5:
                     break
                 why = "no B after"
             self.pending_a.popleft()
@@ -159,12 +187,57 @@ class Tracker:
             self.counts["3D points"] += 1
             self.points.append((ta, *X, gap))
             self.csv.writerow([f"{ta:.6f}", *(f"{v:.4f}" for v in X), f"{gap:.4f}",
-                               f"{ua:.2f}", f"{va:.2f}", f"{ub:.2f}", f"{vb:.2f}"])
+                               f"{ua:.2f}", f"{va:.2f}", f"{ub:.2f}", f"{vb:.2f}", "raw", ""])
+
+    def b_options(self, ta):
+        """Every way camera B could have seen something at time ta: each B
+        candidate is matched with a nearby candidate in B's NEXT frame and slid
+        between the two to time ta (like b_at, but for all candidates)."""
+        fr = list(self.frames["B"])
+        out = []
+        for f0, f1 in zip(fr, fr[1:]):
+            if not f0 or not f1 or f1[-1][0] < ta - 0.02 or f0[0][0] > ta + 0.02:
+                continue
+            for c0 in f0:
+                for c1 in f1:
+                    if not (c0[0] <= ta <= c1[0]) or c1[0] - c0[0] > MAX_GAP:
+                        continue
+                    if abs(c1[2] - c0[2]) + abs(c1[3] - c0[3]) > MAX_PIX:
+                        continue
+                    f = (ta - c0[0]) / (c1[0] - c0[0]) if c1[0] > c0[0] else 0.0
+                    out.append((c0[1] + f * (c1[1] - c0[1]),
+                                c0[2] + f * (c1[2] - c0[2]), c0[3] + f * (c1[3] - c0[3])))
+        return out
+
+    def process_filter(self):
+        """Turn each A frame's candidates into possible 3D points; the filter decides."""
+        newest_b = max((fr[-1][0] for fr in self.frames["B"] if fr), default=-1e18)
+        while self.pending_fa:
+            frame = self.pending_fa[0]
+            t_last = max(c[0] for c in frame)
+            newest_a = max(c[0] for c in self.frames["A"][-1]) if self.frames["A"] else t_last
+            if newest_b < t_last + 0.005 and newest_a - t_last < 0.3:
+                break                          # B's frame after this moment not here yet
+            self.pending_fa.popleft()
+            hyps = []
+            for ta, xa, ua, va in frame:
+                da = self.A.ray(xa)
+                for xb, ub, vb in self.b_options(ta):
+                    X, gap, front = bf.triangulate(self.A.C, da, self.B.C, self.B.ray(xb))
+                    if front:
+                        hyps.append(bf.Hyp(ta, X, gap, ua, va, ub, vb))
+            self.filter.update(t_last, hyps)
+            for h, tid in self.filter.take():
+                self.ball.append((h.t, *h.X, h.gap))
+                self.csv.writerow([f"{h.t:.6f}", *(f"{v:.4f}" for v in h.X), f"{h.gap:.4f}",
+                                   f"{h.uA:.2f}", f"{h.vA:.2f}", f"{h.uB:.2f}", f"{h.vB:.2f}", "ball", tid])
 
     def speed(self, window=0.12):
-        """Speed (m/s) from a straight-line fit to the last `window` seconds of points."""
+        """Speed (m/s) from a straight-line fit to the last `window` seconds of
+        filtered ball points (raw points if the filter has none yet)."""
         with self.lock:
-            pts = [p for p in self.points if p[0] >= (self.points[-1][0] - window)] if self.points else []
+            src = self.ball if self.ball else self.points
+            pts = [p for p in src if p[0] >= (src[-1][0] - window)] if src else []
         if len(pts) < 3:
             return None
         a = np.array(pts)
@@ -181,8 +254,9 @@ class Tracker:
             if d and (abs(d[len(d) // 2]) > 0.5):
                 warn = "  <- CLOCK NOT SYNCED? (start the Mac chrony server, check chronyc on the Pi)"
             lines.append(f"cam {cam}: {self.counts[cam]} detections, {delay}{warn}")
-        lines.append("  ".join(f"{k}: {v}" for k, v in sorted(self.counts.items())
-                               if k not in ("A", "B") and not k.endswith("heartbeat")))
+        lines.append("raw: " + "  ".join(f"{k}: {v}" for k, v in sorted(self.counts.items())
+                                         if k not in ("A", "B") and not k.endswith("heartbeat")))
+        lines.append(self.filter.summary())
         return "\n".join(lines)
 
 
@@ -213,20 +287,27 @@ def plot_loop(tr, args, cams, q):
     mid, half = (lo + hi) / 2, (hi - lo).max() / 2
     ax.set_xlim(mid[0] - half, mid[0] + half)
     ax.set_ylim(mid[1] - half, mid[1] + half)
-    ax.set_zlim(0, 2 * half)
-    ax.set_box_aspect((1, 1, 1))
+    z_top = 8.0 if L > 5 else 2 * half          # beach: 8 m is plenty for sets and serves
+    ax.set_zlim(0, z_top)
+    ax.set_box_aspect((2 * half, 2 * half, z_top))   # true proportions (1 m looks the same on every axis)
     ax.set_xlabel("x (m)"); ax.set_ylabel("y (m)"); ax.set_zlabel("height (m)")
-    trail, = ax.plot([], [], [], "-", color="tab:green", lw=1.5)
+    raw_trail, = ax.plot([], [], [], ".", color="0.6", ms=3, label="raw (best blob per camera)")
+    trail, = ax.plot([], [], [], "-", color="tab:green", lw=1.5, label="ball (physics filter)")
     shadow, = ax.plot([], [], [], "-", color="0.6", lw=1)          # trail dropped onto the table
     ball, = ax.plot([], [], [], "o", color="yellowgreen", ms=10, mec="k")
     info = fig.text(0.02, 0.97, "", va="top", family="monospace", fontsize=9)
+    ax.legend(loc="lower right", fontsize=8)
 
     def update(_):
         while not q.empty():
             msg, arrived = q.get()
             tr.add(msg, arrived)
         with tr.lock:
-            pts = list(tr.points)
+            raw = list(tr.points)
+            pts = sorted(tr.ball)
+        now_raw = raw[-1][0] if raw else 0
+        rr = np.array([p for p in raw if p[0] >= now_raw - TRAIL_S]) if raw else np.zeros((0, 5))
+        raw_trail.set_data_3d(rr[:, 1], rr[:, 2], rr[:, 3]) if len(rr) else raw_trail.set_data_3d([], [], [])
         now_t = pts[-1][0] if pts else 0
         recent = np.array([p for p in pts if p[0] >= now_t - TRAIL_S]) if pts else np.zeros((0, 5))
         if len(recent):
@@ -242,9 +323,10 @@ def plot_loop(tr, args, cams, q):
                    f"ball x {x:5.2f}  y {y:5.2f}  height {100 * z:5.1f} cm")
             pos += "" if fresh else "   (no ball right now)"
         else:
-            pos = "waiting for detections from both cameras..."
+            pos = ("waiting for detections from both cameras..." if not raw else
+                   "no ball flight found yet (gray = raw detections)")
         info.set_text(pos + "\n" + tr.summary())
-        return trail, shadow, ball, info
+        return trail, shadow, ball, info, raw_trail
 
     anim = FuncAnimation(fig, update, interval=50, cache_frame_data=False)  # noqa: F841
     plt.show()
@@ -254,23 +336,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-plot", action="store_true", help="print only, no 3D window")
     ap.add_argument("--court", nargs=2, type=float, default=[1.16, 0.54], metavar=("L", "W"))
-    ap.add_argument("--max-ray-gap", type=float, default=MAX_RAY_GAP,
-                    help="skip points whose rays miss by more than this (m; default 0.03)")
+    ap.add_argument("--max-ray-gap", type=float, default=None,
+                    help="skip points whose rays miss by more than this (m; default 0.03, beach: "
+                         "0.30 raw / 0.15 physics filter)")
     ap.add_argument("--beach", action="store_true",
                     help="beach preset: 16 x 8 m court, rays may miss by up to 0.3 m")
     ap.add_argument("--calib", default=os.path.join(ROOT, "calibration"))
     ap.add_argument("--duration", type=float, help="stop after this many seconds (--no-plot)")
     args = ap.parse_args()
+    user_gap = args.max_ray_gap                     # set by hand -> used by the filter too
     if args.beach:
         args.court = [16.0, 8.0]
-        if args.max_ray_gap == MAX_RAY_GAP:
-            args.max_ray_gap = 0.30
+    if args.max_ray_gap is None:
+        args.max_ray_gap = 0.30 if args.beach else MAX_RAY_GAP
     globals()["MAX_RAY_GAP"] = args.max_ray_gap
 
     cams = Camera("A", args.calib), Camera("B", args.calib)
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     log_path = os.path.join(ROOT, "mac", "logs", f"track_{stamp}.csv")
-    tr = Tracker(cams, log_path)
+    tr = Tracker(cams, log_path, args.court, "beach" if args.beach else "home", user_gap)
     q = queue.Queue()
     threading.Thread(target=receiver, args=(q,), daemon=True).start()
     print(f"listening on UDP port {PORT}; logging 3D points to {os.path.relpath(log_path, ROOT)}")
@@ -288,7 +372,7 @@ def main():
                 if time.time() - last >= 1.0:
                     last = time.time()
                     with tr.lock:
-                        p = tr.points[-1] if tr.points else None
+                        p = max(tr.ball) if tr.ball else (tr.points[-1] if tr.points else None)
                     if p:
                         sp = tr.speed()
                         print(f"ball ({p[1]:.3f}, {p[2]:.3f}) m, height {100 * p[3]:.1f} cm"

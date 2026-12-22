@@ -18,11 +18,11 @@
 <body>
 <div class="row">
   <div class="cam">
-    <h2 id="ha">Camera A: ryanbjork02 (192.168.1.214)</h2>
+    <h2><span id="ha">Camera A: ryanbjork02 (192.168.1.214)</span> <a id="ca" href="http://192.168.1.214:8000/" target="_blank" style="color:#8cf;font-size:14px">controls</a></h2>
     <img id="ia" src="http://192.168.1.214:8000/stream.mjpg" alt="camera A not reachable: is live_view.py running on ryanbjork02?">
   </div>
   <div class="cam">
-    <h2 id="hb">Camera B: ryanbjork01 (192.168.1.180)</h2>
+    <h2><span id="hb">Camera B: ryanbjork01 (192.168.1.180)</span> <a id="cb" href="http://192.168.1.180:8000/" target="_blank" style="color:#8cf;font-size:14px">controls</a></h2>
     <img id="ib" src="http://192.168.1.180:8000/stream.mjpg" alt="camera B not reachable: is live_view.py running on ryanbjork01?">
   </div>
 </div>
@@ -35,6 +35,7 @@
     if (!ip) continue;
     const host = ip.includes(":") ? `[${ip}]` : ip;    // IPv6 address -> [addr] in a URL
     document.getElementById("i" + k).src = `http://${host}:8000/stream.mjpg`;
+    document.getElementById("c" + k).href = `http://${host}:8000/`;
     document.getElementById("h" + k).textContent = `Camera ${k.toUpperCase()}: ${name} (${ip})`;
   }
 </script>
