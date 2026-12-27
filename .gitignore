@@ -1,6 +1,31 @@
+# Python / macOS
 __pycache__/
 *.pyc
 .DS_Store
-.claude/settings.local.json
-# stray SSH key pair made by accident (never commit keys)
+
+# Keys, passwords and local secrets: never commit
 ssh-copy-id*
+id_rsa*
+id_ed25519*
+*.pem
+*.key
+.env
+.env.*
+*.bundle
+
+# Private notes (home network, logins) and Claude settings
+CLAUDE.md
+.claude/
+
+# Camera photos (home, faces, people at the beach)
+calibration/*.jpg
+calibration/images_*/
+calibration/failed_*/
+calibration/old_*/
+docs/beach_*/
+
+# Session data and backups
+mac/logs/
+calibration/backups/
+calibration/light_backup/
+light_profiles.json
