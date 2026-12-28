@@ -54,6 +54,7 @@ import argparse
 import datetime
 import json
 import os
+import sys
 
 os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")  # quiet OpenCL warnings on the Mac
 
@@ -356,7 +357,8 @@ def do_camera(cam, args):
         "extrinsics": {"target": label, "reproj_mean_px": float(err.mean()),
                        "reproj_max_px": float(err.max()),
                        "world": "origin at target point 1, x/y along its edges, z up, meters",
-                       "date": datetime.date.today().isoformat()},
+                       "date": datetime.date.today().isoformat(),
+                       **({"court_m": list(TABLE)} if label.startswith("table") else {})},
     })
     with open(calib_path, "w") as f:
         json.dump(calib, f, indent=2)
@@ -434,12 +436,16 @@ def main():
                     help="rotate B's corner order until its origin + x axis match A's")
     ap.add_argument("--reclick", action="store_true", help="table: click the dots again")
     ap.add_argument("--size", nargs=2, type=float, metavar=("LENGTH", "WIDTH"),
-                    help="table: measured dot-to-dot distances in meters (default 1.05 0.55)")
+                    help="table: measured dot-to-dot distances in meters (default: the home measurements, ./go.sh measure home)")
     ap.add_argument("--dir", default=HERE, help="folder with cam_*.json + extrinsic_*.jpg")
     ap.add_argument("--no-show", action="store_true", help="save the 3D plot, don't open it")
     args = ap.parse_args()
     if args.size:
         TABLE[:] = args.size
+    elif args.target == "table" and os.path.abspath(args.dir) == HERE:
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "mac"))
+        import places
+        TABLE[:] = places.load("home")["court"]
     print(f"table dots: {TABLE[0]:.3f} x {TABLE[1]:.3f} m" if args.target == "table" else "")
 
     cams = [do_camera(c, args) for c in args.cams]

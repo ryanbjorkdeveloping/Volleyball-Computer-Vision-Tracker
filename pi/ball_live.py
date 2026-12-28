@@ -121,7 +121,8 @@ PROFILES = {
     "shade":  {"label": "Outdoor cloudy/shade", "exposure_us": 2000},
     "dusk":   {"label": "Dusk / floodlights",   "exposure_us": 4000},
 }
-PROFILES_FILE = "light_profiles.json"
+PROFILES_FILE = "light_profiles.json"       # home; other places: light_profiles_<place>.json
+PLACE_SUFFIX = ""                           # "" = home, "_beach", ...: each place keeps its own ball settings
 COLOR_KEYS = ("h_min", "h_max", "s_min", "v_min", "min_fill", "still_diff", "ignore_still", "close_px", "open")
 BALL_STARTER = dict(bd.DEFAULTS, open=1)     # starting colors; replaced by bd.BALLS["avp"] with --beach
 N_CANDIDATES = 5                     # blobs sent to the Mac per frame
@@ -133,7 +134,7 @@ def boot_to_wall():
 
 
 def settings_path(cam):
-    return f"ball_settings_{cam}.json"
+    return f"ball_settings_{cam}{PLACE_SUFFIX}.json"
 
 
 def apply_camera(s):
@@ -488,7 +489,7 @@ def my_ip():
 
 
 def main():
-    global picam2, sender, READOUT_S, peer
+    global picam2, sender, READOUT_S, peer, PLACE_SUFFIX, PROFILES_FILE
     ap = argparse.ArgumentParser()
     ap.add_argument("cam", choices=["A", "B"])
     ap.add_argument("--exposure", type=int, help="exposure in microseconds (default 4000, or saved)")
@@ -497,13 +498,15 @@ def main():
                     help="ignore the values SAVED under the light profile: starter exposure, "
                          "default ball colors, fresh white balance")
     ap.add_argument("--fps", type=float, default=50, help="frame rate (max ~56 in this mode)")
-    ap.add_argument("--court", nargs=2, type=float, default=[1.16, 0.54], metavar=("L", "W"),
-                    help="court dot-to-dot size in meters (default 1.16 0.54)")
-    ap.add_argument("--roi-height", type=float, default=0.5, help="search up to this height above the table (m)")
+    ap.add_argument("--court", nargs=2, type=float, metavar=("L", "W"),
+                    help="court size in meters (default: the place's, else 1.16 0.54)")
+    ap.add_argument("--place", metavar="FILE", help="court.json written on the Mac (./go.sh): court size, ball size, "
+                                                    "search space and starting ball colors of the place")
+    ap.add_argument("--roi-height", type=float, help="search up to this height above the table (m)")
     ap.add_argument("--no-roi", action="store_true", help="search the whole picture")
     ap.add_argument("--mac", help="Mac name (MacBook-Pro-5.local) or IP: send detections there (UDP port 5005)")
-    ap.add_argument("--ball-diameter", type=float, default=0.067, help="ball diameter in m (tennis 0.067)")
-    ap.add_argument("--roi-margin", type=float, default=0.25, help="search this far outside the court lines (m)")
+    ap.add_argument("--ball-diameter", type=float, help="ball diameter in m (tennis 0.067)")
+    ap.add_argument("--roi-margin", type=float, help="search this far outside the court lines (m)")
     ap.add_argument("--min-area", type=int, help="smallest blob area in px (default 60, or saved)")
     ap.add_argument("--peer", help="the OTHER camera's Pi (name or IP): share exposure, gain, white balance "
                                    "and ball color with it")
@@ -515,17 +518,29 @@ def main():
                     help="beach preset: volleyball (0.21 m), 16 x 8 m court, search up to 12 m high "
                          "and 4 m outside the lines, small blobs allowed (far ball)")
     args = ap.parse_args()
-    if args.beach:
-        args.ball_diameter, args.court = 0.21, [16.0, 8.0]
-        args.roi_height = max(args.roi_height, 12.0)
-        args.roi_margin = max(args.roi_margin, 4.0)
-        if args.min_area is None:
-            args.min_area = 8        # far ball with its black panels showing: few yellow pixels
+    # What depends on the place. (The lens values K, dist come from cam_<cam>.json: same everywhere.)
+    if args.place:
+        with open(args.place) as f:
+            place = json.load(f)
+    elif args.beach:
+        place = dict(name="beach", court=[16.0, 8.0], ball=0.21, height=12.0, margin=4.0, scale="large", colors="avp")
+    else:
+        place = dict(name="home", court=[1.16, 0.54], ball=0.067, height=0.5, margin=0.25, scale="small", colors="tennis")
+    large = place["scale"] == "large"
+    args.court = args.court or place["court"]                      # typed options win over the place
+    args.ball_diameter = args.ball_diameter or place["ball"]
+    args.roi_height = args.roi_height if args.roi_height is not None else place["height"]
+    args.roi_margin = args.roi_margin if args.roi_margin is not None else place["margin"]
+    if place["name"] != "home":
+        PLACE_SUFFIX = "_" + place["name"]
+        PROFILES_FILE = f"light_profiles{PLACE_SUFFIX}.json"
     bd.BALL_RADIUS = args.ball_diameter / 2
-    if args.beach:
-        BALL_STARTER.update(bd.BALLS["avp"])
-    if args.beach:
-        bd.REST_MARGIN = args.roi_margin    # a ball lying in the sand outside the lines still counts
+    BALL_STARTER.update(bd.BALLS[place["colors"]])
+    if large:
+        BALL_STARTER["open"] = 0            # a far ball is a few px: speck removal would erase it
+        bd.REST_MARGIN = args.roi_margin    # a ball lying outside the lines still counts
+    print(f"place: {place['name']}, court {args.court[0]:g} x {args.court[1]:g} m, "
+          f"ball {100 * args.ball_diameter:g} cm")
     cam = args.cam
 
     calib_file = f"cam_{cam}.json"
@@ -546,6 +561,8 @@ def main():
         print(f"no {calib_file} here: searching the whole picture. Copy it from the Mac's calibration/ folder.")
 
     s = dict(bd.DEFAULTS)
+    if large:
+        s["min_area"] = 8        # far ball: few colored pixels
     if os.path.exists(settings_path(cam)):
         with open(settings_path(cam)) as f:
             s.update(json.load(f))
@@ -580,7 +597,7 @@ def main():
     md = picam2.capture_metadata()
     auto_exp, auto_gain = md["ExposureTime"], md["AnalogueGain"]
     print(f"auto settled: exposure {auto_exp} us, gain {auto_gain:.2f}, colour gains {md['ColourGains']}")
-    profile = args.profile or ("sun" if args.beach else "indoor")
+    profile = args.profile or ("sun" if args.beach or place.get("light") == "ask" else "indoor")
     vals = {k: BALL_STARTER[k] for k in COLOR_KEYS}
     vals["exposure_us"] = PROFILES[profile]["exposure_us"]
     if not args.relight:

@@ -117,6 +117,7 @@
     <select id="preset">
       <option value="beach">Beach 16 × 8 m</option>
       <option value="indoor">Indoor 18 × 9 m</option>
+      <option value="tennis">Tennis 23.77 × 10.97 m</option>
       <option value="table">Home table 1.16 × 0.54 m</option>
       <option value="custom">Custom…</option>
     </select></div>
@@ -126,6 +127,7 @@
     <select id="net">
       <option value="2.43">Men 2.43 m</option>
       <option value="2.24">Women 2.24 m</option>
+      <option value="1.07">Tennis 1.07 m</option>
       <option value="0">No net</option>
     </select></div>
   <div class="field"><label>Line color</label>
@@ -509,9 +511,9 @@ function drawScene() {
   // net
   if (net > 0 && L > 3) {
     const y0 = -1, y1 = Wd + 1, x = L / 2, netc = getComputedStyle(document.documentElement).getPropertyValue("--net");
-    g.fillStyle = "rgba(255,107,203,.12)"; if (path([[x, y0, net - 1], [x, y1, net - 1], [x, y1, net], [x, y0, net]], true)) g.fill();
+    g.fillStyle = "rgba(255,107,203,.12)"; if (path([[x, y0, Math.max(net - 1, 0)], [x, y1, Math.max(net - 1, 0)], [x, y1, net], [x, y0, net]], true)) g.fill();
     g.strokeStyle = netc; g.lineWidth = 2.2; path([[x, y0, net], [x, y1, net]]); g.stroke();
-    g.lineWidth = 1.2; path([[x, y0, net - 1], [x, y1, net - 1]]); g.stroke();
+    g.lineWidth = 1.2; path([[x, y0, Math.max(net - 1, 0)], [x, y1, Math.max(net - 1, 0)]]); g.stroke();
     g.strokeStyle = "#d0d7de"; g.lineWidth = 3; path([[x, y0, 0], [x, y0, net + .1]]); g.stroke(); path([[x, y1, 0], [x, y1, net + .1]]); g.stroke();
   }
   // axes at origin
@@ -587,14 +589,16 @@ function renderSummary() {
 /* ---------------------------------------------------------------- header */
 async function setConfig(body) { CFG = await post("/api/config", body); for (const id of "AB") { cams[id].result = null; render(cams[id]); updateStatus(cams[id]); } refreshScene(); }
 $("#preset").onchange = e => { const v = e.target.value; $("#customBox").style.display = v === "custom" ? "" : "none";
-  if (v !== "custom") { setConfig({ preset: v, net: v === "table" ? 0 : +$("#net").value }); if (v === "table") $("#net").value = "0"; } };
+  if (v !== "custom") { const n = v === "table" ? 0 : v === "tennis" ? 1.07 : (+$("#net").value > 2 ? +$("#net").value : 2.43); setNet(n); $("#cl").value = CFG.presets[v][0]; $("#cw").value = CFG.presets[v][1]; setConfig({ preset: v, net: n }); } };
+// Any net height can come from a place's measurements: add it to the list if it isn't there.
+function setNet(n) { const s = $("#net"); if (![...s.options].some(o => +o.value === +n)) s.add(new Option(`${n} m`, String(n))); s.value = [...s.options].find(o => +o.value === +n).value; }
 ["cl", "cw"].forEach(id => $("#" + id).onchange = () => setConfig({ preset: "custom", court: [+$("#cl").value, +$("#cw").value] }));
 $("#net").onchange = e => setConfig({ net: +e.target.value });
 $("#color").onchange = e => post("/api/config", { color: e.target.value });
 
 (async function init() {
   CFG = await api("/api/config");
-  $("#preset").value = CFG.preset; $("#net").value = String(CFG.net); $("#color").value = CFG.color;
+  $("#preset").value = CFG.preset; setNet(CFG.net); $("#customBox").style.display = CFG.preset === "custom" ? "" : "none"; $("#color").value = CFG.color;
   $("#cl").value = CFG.court[0]; $("#cw").value = CFG.court[1];
   for (const id of "AB") {
     const c = makeCam(id), k = CFG.cams[id];

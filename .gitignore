@@ -28,4 +28,6 @@ docs/beach_*/
 mac/logs/
 calibration/backups/
 calibration/light_backup/
-light_profiles.json
+light_profiles*.json
+calibration/court.json
+calibration/court_clicks_*.json

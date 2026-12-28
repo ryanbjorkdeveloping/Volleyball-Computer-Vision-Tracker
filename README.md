@@ -46,13 +46,46 @@ A 3D window opens with a simulated beach rally. **Gray dots** are the raw detect
 | `./go.sh setup` | One time, with internet: creates an SSH key if needed, installs it on both Pis, installs chrony and OpenCV, turns on passwordless sudo, and copies the code. |
 | `./go.sh home` | Full tabletop session: loads the home calibration, syncs the clocks, copies the code, starts both cameras, opens the camera views, and runs the 3D tracker. |
 | `./go.sh beach` | Full beach session: the same steps, plus a question about the light and a court-calibration step. |
+| `./go.sh court NAME` | The same full session at any place: `home`, `beach`, `indoor`, `tennis`, or your own. Add measurements to save them first, such as `./go.sh court beach --size 15.8 7.9`. |
+| `./go.sh measure NAME --size LENGTH WIDTH` | Saves a place's measurements without starting a session. |
+| `./go.sh places` | Lists every place, its measurements, and whether its cameras are calibrated. |
+| `./go.sh save NAME` | Keeps the current camera positions for that place. |
 | `./go.sh check` | Finds the Pis, starts the time server, copies the latest code, and checks clock sync, power, and temperature. Does not start the cameras. |
 | `./go.sh views` | Opens both live camera views in the browser. The cameras must already be running. |
-| `./go.sh tracker` | Restarts only the 3D tracker with the home calibration. |
-| `./go.sh tracker beach` | Restarts only the 3D tracker with the beach calibration. |
+| `./go.sh tracker NAME` | Restarts only the 3D tracker for that place (`home` if you leave the name out). |
 | `./go.sh stop` | Stops the camera programs on both Pis. |
 | `./go.sh off` | Shuts down both Pis. Unplug them only after the green lights stop blinking. |
 | `./go.sh` | Prints the list of commands. |
+
+# Courts and Measurements:
+Two kinds of settings are kept apart:
+
+- **Lens values** belong to each camera and stay the same everywhere. Only `calibrate.py` changes them.
+- **Place settings** change with where you play: court size, net height, ball size, search area, camera positions, and saved ball colors.
+
+| Place | Court | Net | Ball |
+| --- | --- | --- | --- |
+| `home` | 1.16 × 0.54 m table | None | Tennis |
+| `beach` | 16 × 8 m | 2.43 m | Volleyball |
+| `indoor` | 18 × 9 m | 2.43 m | Volleyball |
+| `tennis` | 23.77 × 10.97 m (doubles) | 1.07 m at the posts | Tennis |
+
+These are starting values. For the best accuracy, measure the real court in meters and enter the long side first:
+
+```bash
+./go.sh measure beach --size 15.8 7.9 --diagonals 17.66 17.67
+```
+
+The two diagonals are optional. They check that the court is a true rectangle, which the calibration assumes. To add your own place, use a new name:
+
+```bash
+./go.sh measure driveway --size 10 5 --net 2.24 --ball 0.21
+./go.sh court driveway
+```
+
+Other options are `--height` and `--margin`, which set how high and how far outside the lines to look for the ball, `--colors tennis` or `avp` for the starting ball colors, and `--like NAME`, which copies the other settings of a built-in place into a new one. If you change a court's size, the program asks you to calibrate that court again.
+
+On a full tennis court, a far-away tennis ball is only 1–2 pixels wide with these cameras, so expect it to be missed. A smaller area works better.
 
 # Full Setup:
 
@@ -103,24 +136,22 @@ Repeat this step whenever a camera moves.
 **Tabletop:** mark four dots in a rectangle and label one of them "1". Fix both cameras in place so each sees all four dots.
 
 1. Run `python3 capture_one.py A` on camera A's Pi and `python3 capture_one.py B` on camera B's Pi.
-2. On the Mac, copy the photos and run the calibration with your measured length and width in meters:
+2. On the Mac, enter your measured length and width in meters, copy the photos, and run the calibration:
 
 ```bash
+./go.sh measure home --size 1.16 0.54
 scp '<pi-a>:extrinsic_A.jpg' '<pi-b>:extrinsic_B.jpg' calibration/
-python3 calibration/extrinsics.py --target table --size 1.16 0.54 --reclick
+python3 calibration/extrinsics.py --target table --reclick
 ```
 
 3. Click dot "1" first, then go around the rectangle. Check that both saved `extrinsic_*_axes.jpg` pictures show the same origin and directions.
 4. Save the result as the home calibration. **`./go.sh home` loads this copy, so skipping this step brings back the old positions:**
 
 ```bash
-mkdir -p calibration/sets/home
-cp calibration/cam_A.json calibration/cam_B.json calibration/sets/home/
+./go.sh save home
 ```
 
-The tracker assumes a 1.16 × 0.54 m table court. For another size, change the `--court` defaults in `pi/ball_live.py` and `mac/tracker.py`.
-
-**Beach:** `./go.sh beach` opens the court app and saves the calibration for you.
+**Full-size courts:** `./go.sh court NAME` opens the court app with that place's measurements and saves the calibration for you.
 
 # Running a Session:
 
@@ -141,7 +172,7 @@ The tracker assumes a 1.16 × 0.54 m table court. For another size, change the `
    ```
 
 2. At the court, fix the cameras in place, put a cone on one corner, and turn on the hotspot.
-3. Run `./go.sh beach`, choose the light, and answer `y` to calibrate the court.
+3. Run `./go.sh beach` (or `./go.sh court NAME` for another court), choose the light, and answer `y` to calibrate the court.
 4. For each camera in the court app: **Grab from Pi → Detect court** (or **Place corners**) **→ Mark cone corner → Calibrate → Save**. Before saving, check that the drawn lines sit on the real ones. Use the same cone corner for both cameras.
 5. Press Enter in the terminal to start tracking.
 
@@ -152,7 +183,7 @@ Each run saves its 3D points to `mac/logs/` as a CSV file.
 | Problem | What to try |
 | --- | --- |
 | A Pi is not reachable | Check that it is on and using the same network as the Mac. On an iPhone hotspot, keep the Personal Hotspot screen open while the Pis join. |
-| Clock not synced, or no 3D points | Run `./go.sh check`, then `./go.sh tracker` (add `beach` at the beach). |
+| Clock not synced, or no 3D points | Run `./go.sh check`, then `./go.sh tracker NAME`. |
 | The ball is not detected | Open the camera's controls, pick the right light profile, click the ball, and press Save. |
 | 3D positions look wrong | A camera probably moved. Repeat step 5 of the setup. |
 | Port 5005 is in use | Close the other tracker window. |
@@ -165,8 +196,9 @@ Each run saves its 3D points to `mac/logs/` as a CSV file.
 
 | Command | What it does |
 | --- | --- |
-| `python3 mac/tracker.py` * | Live 3D tracker. Options include `--beach`, `--no-plot` (text only), and `--duration 20`. |
-| `python3 mac/court_app.py` * | Court calibration app at `http://localhost:8090`. Use `--pi-a` and `--pi-b` to set the Pi addresses, and `--preset beach`, `indoor`, or `table`. |
+| `python3 mac/tracker.py` * | Live 3D tracker. Uses the last place unless you add `--place NAME`. Options include `--no-plot` (text only) and `--duration 20`. |
+| `python3 mac/court_app.py` * | Court calibration app at `http://localhost:8090`. Use `--pi-a` and `--pi-b` to set the Pi addresses, and `--place NAME` to use a place's measurements. |
+| `python3 mac/places.py list` * | Stores the measurements and camera positions of each place. `go.sh` runs it for you. |
 | `python3 mac/mac_receiver.py` | Prints the message rate and delay from each Pi. |
 | `open mac/both_views.html` | Shows both cameras side by side. It uses my home addresses, so `./go.sh views` is easier. |
 | `sudo /opt/homebrew/sbin/chronyd -x -d -f mac/chrony_server.conf` | Runs the Mac time server by hand. |
@@ -182,7 +214,7 @@ Run these on a Pi, using `A` or `B` for the camera. Only one program can use a c
 
 | Command | What it does |
 | --- | --- |
-| `python3 ball_live.py A --mac <mac-name>.local` * | Detects the ball, shows the controls page on port 8000, and sends positions to the Mac. Options include `--beach`, `--no-roi` (search the whole picture), `--peer <other-pi>.local` (share settings), and `--profile indoor`, `sun`, `shade`, or `dusk`. |
+| `python3 ball_live.py A --mac <mac-name>.local` * | Detects the ball, shows the controls page on port 8000, and sends positions to the Mac. Options include `--place court.json` (the place file `go.sh` copies over), `--no-roi` (search the whole picture), `--peer <other-pi>.local` (share settings), and `--profile indoor`, `sun`, `shade`, or `dusk`. |
 | `python3 live_view.py A` * | Shows the camera on port 8000 without detection. Useful for aiming. |
 | `python3 capture_calib.py A` * | Takes the checkerboard photos for lens calibration. |
 | `python3 capture_one.py A` * | Takes one photo for position calibration. |
@@ -209,7 +241,7 @@ Run these on a Pi, using `A` or `B` for the camera. Only one program can use a c
 To measure the tracker's accuracy, start the tracker in one terminal:
 
 ```bash
-python3 mac/tracker.py --no-plot --duration 13
+python3 mac/tracker.py --place home --no-plot --duration 13
 ```
 
 Then right away, in a second terminal, start the simulated cameras. When the tracker finishes, compare its log with the true path:

@@ -51,6 +51,7 @@ import cv2
 import numpy as np
 
 import ball_filter as bf
+import places  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = 5005
@@ -93,7 +94,7 @@ def ray_gap(cam_a, xa, cam_b, xb):
 
 
 class Tracker:
-    def __init__(self, cams, log_path, court=(1.16, 0.54), preset="home", max_gap=None):
+    def __init__(self, cams, log_path, court=(1.16, 0.54), preset="home", max_gap=None, place=None):
         self.A, self.B = cams
         self.det = {"A": collections.deque(maxlen=400), "B": collections.deque(maxlen=400)}
         self.pending_a = collections.deque()
@@ -102,7 +103,12 @@ class Tracker:
         self.counts = collections.Counter()
         self.lock = threading.Lock()
         # physics filter: every candidate of every frame
-        self.filter = bf.BallFilter(court, preset, **({"max_gap": max_gap} if max_gap else {}))
+        over = {"max_gap": max_gap} if max_gap else {}
+        if place:                       # the place's own search space and ball size
+            base = bf.PRESETS[preset]
+            over.update(margin=max(base["margin"], place["margin"]), z_max=max(base["z_max"], place["height"]),
+                        ground_z=place["ball"] / 4)      # half the ball's radius
+        self.filter = bf.BallFilter(court, preset, **over)
         self.frames = {"A": collections.deque(maxlen=60), "B": collections.deque(maxlen=60)}
         self.pending_fa = collections.deque()
         self.ball = collections.deque(maxlen=5000)     # (t, x, y, z, gap) accepted by the filter
@@ -335,26 +341,32 @@ def plot_loop(tr, args, cams, q):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-plot", action="store_true", help="print only, no 3D window")
-    ap.add_argument("--court", nargs=2, type=float, default=[1.16, 0.54], metavar=("L", "W"))
+    ap.add_argument("--place", help="place name (./go.sh places); default: the one used last")
+    ap.add_argument("--court", nargs=2, type=float, metavar=("L", "W"), help="court size in m, instead of the place's")
     ap.add_argument("--max-ray-gap", type=float, default=None,
                     help="skip points whose rays miss by more than this (m; default 0.03, beach: "
                          "0.30 raw / 0.15 physics filter)")
     ap.add_argument("--beach", action="store_true",
-                    help="beach preset: 16 x 8 m court, rays may miss by up to 0.3 m")
+                    help="standard beach court (16 x 8 m), ignoring your saved measurements")
     ap.add_argument("--calib", default=os.path.join(ROOT, "calibration"))
     ap.add_argument("--duration", type=float, help="stop after this many seconds (--no-plot)")
     args = ap.parse_args()
     user_gap = args.max_ray_gap                     # set by hand -> used by the filter too
     if args.beach:
-        args.court = [16.0, 8.0]
+        place = dict(places.BUILTIN["beach"], name="beach (standard)")
+    else:
+        place = places.load(args.place) if args.place else places.active()
+    args.court = args.court or place["court"]
+    large = place["scale"] == "large"
     if args.max_ray_gap is None:
-        args.max_ray_gap = 0.30 if args.beach else MAX_RAY_GAP
+        args.max_ray_gap = 0.30 if large else MAX_RAY_GAP
+    print(f"place: {place['name']}, court {args.court[0]:g} x {args.court[1]:g} m")
     globals()["MAX_RAY_GAP"] = args.max_ray_gap
 
     cams = Camera("A", args.calib), Camera("B", args.calib)
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     log_path = os.path.join(ROOT, "mac", "logs", f"track_{stamp}.csv")
-    tr = Tracker(cams, log_path, args.court, "beach" if args.beach else "home", user_gap)
+    tr = Tracker(cams, log_path, args.court, "beach" if large else "home", user_gap, place)
     q = queue.Queue()
     threading.Thread(target=receiver, args=(q,), daemon=True).start()
     print(f"listening on UDP port {PORT}; logging 3D points to {os.path.relpath(log_path, ROOT)}")

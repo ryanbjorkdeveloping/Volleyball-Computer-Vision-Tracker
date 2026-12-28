@@ -36,9 +36,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import court_detect as cd  # noqa: E402
+import places  # noqa: E402
 
 CALIB = os.path.join(ROOT, "calibration")
-PRESETS = {"beach": [16.0, 8.0], "indoor": [18.0, 9.0], "table": [1.16, 0.54]}
+PRESETS = {"beach": [16.0, 8.0], "indoor": [18.0, 9.0], "tennis": [23.77, 10.97], "table": [1.16, 0.54]}
 
 state = {
     "court": [16.0, 8.0], "preset": "beach", "net": 2.43, "color": "auto",
@@ -86,7 +87,7 @@ def overlay_lines(sol, K, dist, size):
     H = state["net"]
     if H and L > 3:
         y0, y1 = -1.0, W + 1.0
-        net = [((L / 2, y0, H), (L / 2, y1, H)), ((L / 2, y0, H - 1), (L / 2, y1, H - 1)),
+        net = [((L / 2, y0, H), (L / 2, y1, H)), ((L / 2, y0, max(H - 1, 0)), (L / 2, y1, max(H - 1, 0))),
                ((L / 2, y0, 0), (L / 2, y0, H + 0.1)), ((L / 2, y1, 0), (L / 2, y1, H + 0.1)),
                ((L / 2, 0, 0), (L / 2, W, 0))]
     a = max(L, W) * 0.18
@@ -234,6 +235,8 @@ def save(cam):
         json.dump({"corners_world_order": sol["corners_world_order"], "court_m": [L, W],
                    "marked_px": st["marked"], "image": os.path.basename(image_path(cam))}, f, indent=2)
     st["saved"] = True
+    if state.get("place"):               # started for a place: its measurements follow what was used here
+        places.set_court(state["place"], [L, W], state["net"])
     return {"saved": os.path.relpath(path, ROOT), "backup": f"calibration/backups/cam_{cam}_{stamp}.json"}
 
 
@@ -372,11 +375,16 @@ def main():
     ap.add_argument("--pi-a", default=state["pi"]["A"])
     ap.add_argument("--pi-b", default=state["pi"]["B"])
     ap.add_argument("--preset", choices=list(PRESETS), default="beach")
+    ap.add_argument("--place", help="calibrate this place (./go.sh places) with ITS measurements; "
+                                    "a size changed in the page is stored back in the place")
     args = ap.parse_args()
     state["pi"] = {"A": args.pi_a, "B": args.pi_b}
     state["preset"], state["court"] = args.preset, list(PRESETS[args.preset])
     if args.preset != "beach":
-        state["net"] = 0
+        state["net"] = 1.07 if args.preset == "tennis" else 0
+    if args.place:
+        p = places.load(args.place)
+        state.update(place=args.place, preset="custom", court=list(p["court"]), net=p["net"])
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"Court setup app: open http://localhost:{args.port}   (Ctrl+C to stop)")
     try:

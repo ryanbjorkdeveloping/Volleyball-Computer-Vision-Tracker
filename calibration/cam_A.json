@@ -82,6 +82,10 @@
     "reproj_mean_px": 0.2036559718713889,
     "reproj_max_px": 0.3168459810252634,
     "world": "origin at target point 1, x/y along its edges, z up, meters",
-    "date": "2026-12-06"
+    "date": "2026-12-06",
+    "court_m": [
+      1.16,
+      0.54
+    ]
   }
 }
